@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { shiny } from './quality.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { sampleTrack, wrapT } from './tracks.js';
 import { applyBoost, PHYSICS, triggerSpinOut, startSleighRide } from './physics.js';
@@ -255,21 +256,21 @@ let _coinAssets = null;
 function getStarCoinAssets() {
   if (_coinAssets) return _coinAssets;
 
-  const coinGoldMat = new THREE.MeshStandardMaterial({
+  const coinGoldMat = shiny({
     color: 0xfacc15,
     emissive: 0xd97706,
     emissiveIntensity: 0.35,
     metalness: 0.82,
     roughness: 0.2,
   });
-  const coinRimMat = new THREE.MeshStandardMaterial({
+  const coinRimMat = shiny({
     color: 0xfef08a,
     emissive: 0xf59e0b,
     emissiveIntensity: 0.4,
     metalness: 0.85,
     roughness: 0.16,
   });
-  const starMat = new THREE.MeshStandardMaterial({
+  const starMat = shiny({
     color: 0xfef9c3,
     emissive: 0xfacc15,
     emissiveIntensity: 0.58,
@@ -497,7 +498,7 @@ function getGiftBoxAssets() {
   const decalGeo = new THREE.PlaneGeometry(3.9, 3.9);
   decalGeo.rotateX(-Math.PI / 2);
 
-  const ribbonGoldMat = new THREE.MeshStandardMaterial({
+  const ribbonGoldMat = shiny({
     color: 0xfacc15,
     emissive: 0xd97706,
     emissiveIntensity: 0.45,
@@ -578,7 +579,7 @@ function makeGiftBoxMesh(index = 0, isDouble = false) {
   const initColor = new THREE.Color().setHSL(baseHue, 0.88, isDouble ? 0.60 : 0.62);
 
   // Fast glossy translucent crystal outer cube with glowing white/gold `?` on every face (zero iridescence FPS tax!)
-  const outerMat = new THREE.MeshStandardMaterial({
+  const outerMat = shiny({
     color: initColor,
     emissive: initColor.clone(),
     emissiveIntensity: isDouble ? 0.92 : 0.72,
@@ -611,7 +612,7 @@ function makeGiftBoxMesh(index = 0, isDouble = false) {
 
   // Inner counter-rotating holographic rainbow octahedron crystal core!
   const coreGroup = new THREE.Group();
-  const coreMat = new THREE.MeshStandardMaterial({
+  const coreMat = shiny({
     color: 0xffffff,
     emissive: isDouble ? 0xfacc15 : 0x38bdf8,
     emissiveIntensity: 1.15,
@@ -698,7 +699,7 @@ function getSnowballAssets() {
       transparent: true,
       opacity: 0.95,
     }),
-    outerMat: new THREE.MeshStandardMaterial({
+    outerMat: shiny({
       color: 0xe0f2fe,
       emissive: 0x38bdf8,
       emissiveIntensity: 0.62,
@@ -708,7 +709,7 @@ function getSnowballAssets() {
       opacity: 0.86,
       flatShading: true,
     }),
-    spikeMat: new THREE.MeshStandardMaterial({
+    spikeMat: shiny({
       color: 0xbae6fd,
       emissive: 0x0ea5e9,
       emissiveIntensity: 0.65,
@@ -875,7 +876,7 @@ function getBaubleAssets() {
   goldParts.forEach((p) => p.dispose());
   [stripeGeo, subStripeGeo, crownBaseGeo, crownProngGeo, loopGeo].forEach((g) => g.dispose());
 
-  const goldCrownMat = new THREE.MeshStandardMaterial({
+  const goldCrownMat = shiny({
     color: 0xfde047,
     emissive: 0xd97706,
     emissiveIntensity: 0.45,
@@ -885,7 +886,7 @@ function getBaubleAssets() {
 
   const chromeMaterials = BAUBLE_PALETTE.map(
     (p) =>
-      new THREE.MeshStandardMaterial({
+      shiny({
         color: p.color,
         emissive: p.emissive,
         emissiveIntensity: 0.42,
@@ -984,21 +985,21 @@ let _blueShellAssets = null;
 function getBlueShellAssets() {
   if (_blueShellAssets) return _blueShellAssets;
 
-  const blueShellMat = new THREE.MeshStandardMaterial({
+  const blueShellMat = shiny({
     color: 0x1d4ed8,
     emissive: 0x2563eb,
     emissiveIntensity: 0.65,
     metalness: 0.62,
     roughness: 0.15,
   });
-  const goldMat = new THREE.MeshStandardMaterial({
+  const goldMat = shiny({
     color: 0xfacc15,
     emissive: 0xd97706,
     emissiveIntensity: 0.48,
     metalness: 0.86,
     roughness: 0.16,
   });
-  const wingMat = new THREE.MeshStandardMaterial({
+  const wingMat = shiny({
     color: 0xf8fafc,
     emissive: 0xbae6fd,
     emissiveIntensity: 0.45,

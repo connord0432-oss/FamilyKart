@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { shiny } from './quality.js';
 import toyshop from './worlds/toyshop.js';
 import sisters from './worlds/sisters.js';
 import dechmont from './worlds/dechmont.js';
@@ -230,7 +231,7 @@ export function buildPodiumScene(topRacers, createKartVisualFn) {
       gold(new THREE.CylinderGeometry(1.1, 1.1, 0.06, 22).translate(0, 1.5, 0), 0x7c3f14),
       gold(new THREE.OctahedronGeometry(0.34, 0).scale(1, 1, 0.4).translate(0, 1.05, 1.16), 0xff2e63),
     ]),
-    new THREE.MeshStandardMaterial({ vertexColors: true, emissive: 0x9a5b06, emissiveIntensity: 0.45, metalness: 0.7, roughness: 0.22, side: THREE.DoubleSide })
+    shiny({ vertexColors: true, emissive: 0x9a5b06, emissiveIntensity: 0.45, metalness: 0.7, roughness: 0.22, side: THREE.DoubleSide })
   );
   trophyMesh.visible = false;
   group.add(trophyMesh);

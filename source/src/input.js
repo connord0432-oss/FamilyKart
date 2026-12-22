@@ -7,13 +7,13 @@
  *   itemJustPressed, pauseJustPressed, lookBack
  * }
  */
+import { viewport } from './viewport.js';
+
 const VALID_SPEED_CLASSES = new Set(['100cc', '150cc', '200cc']);
 
 export function createInputManager() {
   const keys = new Set();
   const touchState = {
-    left: false,
-    right: false,
     drift: false,
     item: false,
     gas: false,
@@ -49,15 +49,17 @@ export function createInputManager() {
       (window.matchMedia && window.matchMedia('(pointer: coarse)').matches));
 
   let autoAccel = isTouchDevice;
-  let smartSteer = false;
+  let smartSteer = isTouchDevice; // most people on a phone are new to this
   let speedClass = '150cc';
+
+  const SMART_KEY = isTouchDevice ? 'wlc_smart_steer_touch' : 'wlc_smart_steer';
 
   // Load saved family accessibility preferences
   try {
     const savedAuto = localStorage.getItem('wlc_auto_accel');
     if (savedAuto !== null) autoAccel = savedAuto === '1';
 
-    const savedSmart = localStorage.getItem('wlc_smart_steer');
+    const savedSmart = localStorage.getItem(SMART_KEY);
     if (savedSmart !== null) smartSteer = savedSmart === '1';
 
     const savedSpeed = localStorage.getItem('wlc_speed_class');
@@ -80,7 +82,7 @@ export function createInputManager() {
   function setSmartSteer(val) {
     smartSteer = Boolean(val);
     try {
-      localStorage.setItem('wlc_smart_steer', smartSteer ? '1' : '0');
+      localStorage.setItem(SMART_KEY, smartSteer ? '1' : '0');
     } catch (_) {}
   }
 
@@ -137,8 +139,6 @@ export function createInputManager() {
   }
 
   function clearTouchState() {
-    touchState.left = false;
-    touchState.right = false;
     touchState.drift = false;
     touchState.item = false;
     touchState.gas = false;
@@ -200,7 +200,7 @@ export function createInputManager() {
     if (!target) return;
     const tag = target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-    if (target.closest && (target.closest('#app') || target.closest('.touch-btn') || target.closest('.hud-tool-btn'))) {
+    if (target.closest && (target.closest('#app') || target.closest('.touch-controls') || target.closest('.hud-tool-btn'))) {
       e.preventDefault();
     }
   }
@@ -267,112 +267,142 @@ export function createInputManager() {
   }
 
   /**
-   * Bind left/right mobile steering buttons as a unified proportional analog slide-steering pad:
-   * players can tap or smoothly slide their thumb across the full pad container without lifting!
+   * Steering for a left thumb that can land anywhere in the zone. Land on the pad and its middle is
+   * straight ahead, so tapping an arrow works too. Land elsewhere and the pad moves to the thumb.
+   * Push past the edge and the pad is dragged along, so turning back always answers at once.
    */
-  function bindSteeringPad(leftEl, rightEl, padContainerEl = null) {
-    if (!leftEl && !rightEl) return;
-    if (!leftEl) {
-      bindTouchControl(rightEl, 'right');
-      return;
-    }
-    if (!rightEl) {
-      bindTouchControl(leftEl, 'left');
-      return;
-    }
+  function bindSteerZone(zone, pad, knob) {
+    if (!zone || !pad || !knob) return;
+    let thumb = null;
+    let home = null;
+    let middle = 0;
+    let reach = 50;
 
-    const padEl = padContainerEl || leftEl.parentElement || leftEl;
-    leftEl.style.touchAction = 'none';
-    rightEl.style.touchAction = 'none';
-    if (padEl && padEl.style) padEl.style.touchAction = 'none';
-
-    // Map<pointerId, steerValue (-1..1)>
-    const activePointers = new Map();
-
-    const syncSteeringVisuals = () => {
-      if (activePointers.size === 0) {
-        touchSteerAnalog = 0;
-        touchState.left = false;
-        touchState.right = false;
-        leftEl.classList.remove('pressed');
-        rightEl.classList.remove('pressed');
-        return;
+    const show = (steer) => {
+      touchSteerAnalog = steer;
+      knob.style.transform = `translate(${(steer * reach).toFixed(1)}px, 0)`;
+      pad.classList.toggle('to-left', steer < -0.2);
+      pad.classList.toggle('to-right', steer > 0.2);
+    };
+    const placePad = (y) => {
+      pad.style.transform = `translate(${(middle - home.x).toFixed(1)}px, ${(y - home.y).toFixed(1)}px)`;
+    };
+    const steerTo = (x) => {
+      let off = x - middle;
+      if (Math.abs(off) > reach) {
+        middle = x - Math.sign(off) * reach;
+        off = Math.sign(off) * reach;
       }
-      // Use latest active pointer for silky analog slide responsiveness
-      let latest = 0;
-      for (const val of activePointers.values()) {
-        latest = val;
-      }
-      touchSteerAnalog = Math.max(-1, Math.min(1, latest));
-      const isLeft = touchSteerAnalog < -0.15;
-      const isRight = touchSteerAnalog > 0.15;
-      touchState.left = isLeft;
-      touchState.right = isRight;
-      leftEl.classList.toggle('pressed', isLeft);
-      rightEl.classList.toggle('pressed', isRight);
+      const dead = 3;
+      return (Math.sign(off) * Math.max(0, Math.abs(off) - dead)) / (reach - dead);
+    };
+    const letGo = () => {
+      thumb = null;
+      pad.classList.remove('held', 'to-left', 'to-right');
+      pad.style.transform = '';
+      show(0);
     };
 
-    const resolveSteer = (clientX, fallbackVal) => {
-      const lRect = leftEl.getBoundingClientRect();
-      const rRect = rightEl.getBoundingClientRect();
-      if (lRect.width === 0 || rRect.width === 0) return fallbackVal;
-      const midX = (lRect.right + rRect.left) * 0.5;
-      // Full steering reached on the outer 60% of each button; smooth linear ramp across center!
-      const fullSpan = Math.max(24, (rRect.right - midX) * 0.40);
-      const raw = (clientX - midX) / fullSpan;
-      return Math.max(-1, Math.min(1, raw));
-    };
-
-    const handleDown = (captureTarget, fallbackVal) => (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      activePointers.set(e.pointerId, resolveSteer(e.clientX, fallbackVal));
-      syncSteeringVisuals();
-      vibrate(8);
-      if (captureTarget.setPointerCapture) {
+    let padY = 0;
+    zone.addEventListener(
+      'pointerdown',
+      (e) => {
+        e.preventDefault();
+        if (thumb !== null) return;
+        thumb = e.pointerId;
+        pad.style.transform = '';
+        home = viewport.box(pad);
+        reach = home.w * 0.34;
+        const p = viewport.point(e);
+        const onPad = Math.abs(p.x - home.x) < home.w / 2 && Math.abs(p.y - home.y) < home.h / 2;
+        middle = onPad ? home.x : p.x;
+        padY = onPad ? home.y : p.y;
+        pad.classList.add('held');
+        show(steerTo(p.x));
+        placePad(padY);
+        vibrate(8);
         try {
-          captureTarget.setPointerCapture(e.pointerId);
+          zone.setPointerCapture(e.pointerId);
         } catch (_) {}
-      }
-    };
-
-    const handleMove = (fallbackVal) => (e) => {
-      if (!activePointers.has(e.pointerId)) return;
-      e.preventDefault();
-      const nextVal = resolveSteer(e.clientX, fallbackVal);
-      if (Math.abs(activePointers.get(e.pointerId) - nextVal) > 0.01) {
-        activePointers.set(e.pointerId, nextVal);
-        syncSteeringVisuals();
-      }
-    };
-
-    const handleRelease = (e) => {
-      if (!activePointers.has(e.pointerId)) return;
-      activePointers.delete(e.pointerId);
-      syncSteeringVisuals();
-    };
-
-    blurCleanupFns.push(() => {
-      activePointers.clear();
-      touchSteerAnalog = 0;
-      leftEl.classList.remove('pressed');
-      rightEl.classList.remove('pressed');
-    });
-
-    const targets = [
-      { el: leftEl, fb: -1 },
-      { el: rightEl, fb: 1 },
-    ];
-    if (padEl && padEl !== leftEl && padEl !== rightEl) {
-      targets.push({ el: padEl, fb: 0 });
+      },
+      { passive: false }
+    );
+    zone.addEventListener(
+      'pointermove',
+      (e) => {
+        if (e.pointerId !== thumb) return;
+        e.preventDefault();
+        show(steerTo(viewport.point(e).x));
+        placePad(padY);
+      },
+      { passive: false }
+    );
+    for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      zone.addEventListener(end, (e) => e.pointerId === thumb && letGo());
     }
+    blurCleanupFns.push(letGo);
+  }
 
-    targets.forEach(({ el, fb }) => {
-      el.addEventListener('pointerdown', handleDown(el, fb), { passive: false });
-      el.addEventListener('pointermove', handleMove(fb), { passive: false });
-      el.addEventListener('pointerup', handleRelease);
-      el.addEventListener('pointercancel', handleRelease);
-      el.addEventListener('lostpointercapture', handleRelease);
+  /**
+   * The right thumb's corner. A touch presses whichever button is nearest, so nobody has to look
+   * down to hit one. `buttons` maps a control name to its element.
+   */
+  function bindThumbZone(zone, buttons) {
+    if (!zone) return;
+    const held = new Map();
+    const names = Object.keys(buttons).filter((name) => buttons[name]);
+
+    const nearest = (p) => {
+      let best = null;
+      let bestGap = Infinity;
+      for (const name of names) {
+        if (buttons[name].offsetWidth === 0) continue;
+        const b = viewport.box(buttons[name]);
+        const gap = Math.hypot(p.x - b.x, p.y - b.y) - b.w / 2;
+        if (gap < bestGap) {
+          bestGap = gap;
+          best = name;
+        }
+      }
+      // The brake only answers to a touch that means it
+      if (best === 'brake' && bestGap > 6) return 'drift';
+      return best;
+    };
+    const release = (e) => {
+      const name = held.get(e.pointerId);
+      if (!name) return;
+      held.delete(e.pointerId);
+      if ([...held.values()].includes(name)) return;
+      touchState[name] = false;
+      buttons[name].classList.remove('pressed');
+    };
+
+    zone.addEventListener(
+      'pointerdown',
+      (e) => {
+        e.preventDefault();
+        const name = nearest(viewport.point(e));
+        if (!name) return;
+        held.set(e.pointerId, name);
+        if (!touchState[name]) {
+          if (name === 'drift') {
+            queuedEdges.drift = true;
+            queuedEdges.trick = true;
+          } else if (name === 'item') queuedEdges.item = true;
+        }
+        touchState[name] = true;
+        buttons[name].classList.add('pressed');
+        vibrate(8);
+        try {
+          zone.setPointerCapture(e.pointerId);
+        } catch (_) {}
+      },
+      { passive: false }
+    );
+    for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) zone.addEventListener(end, release);
+    blurCleanupFns.push(() => {
+      held.clear();
+      names.forEach((name) => buttons[name].classList.remove('pressed'));
     });
   }
 
@@ -402,12 +432,7 @@ export function createInputManager() {
     if (keys.has('KeyC') || (raceActiveForKeys && keys.has('Tab'))) lookBack = true;
 
     // 2. Touch Controls (proportional analog slide-steering + Gas/Brake/Drift/Item)
-    if (Math.abs(touchSteerAnalog) > 0.01) {
-      steer += touchSteerAnalog;
-    } else {
-      if (touchState.left) steer -= 1;
-      if (touchState.right) steer += 1;
-    }
+    steer += touchSteerAnalog;
     if (touchState.gas) throttle = 1;
     if (touchState.drift) drift = true;
     if (touchState.item) item = true;
@@ -505,7 +530,8 @@ export function createInputManager() {
   return {
     poll,
     bindTouchControl,
-    bindSteeringPad,
+    bindSteerZone,
+    bindThumbZone,
     resetTouchBindings,
     clearHeldInputs,
     consumeDriftEdge,

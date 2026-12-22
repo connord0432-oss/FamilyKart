@@ -131,6 +131,7 @@ export function createRacerState(profile, gridIndex, isHuman, isRemote = false) 
     steerRate: 0,
     smoothSteer: 0,
     wallSoundCooldown: 0,
+    driftArmed: false,
     smartSteer: false,
     smartSteerActive: false,
     hopTimer: 0,
@@ -985,12 +986,28 @@ export function stepKartPhysics(racer, input, track, dt, raceActive, raceTime, s
           // Crisp MK8 drift bite + subtle outward slip kick on touchdown
           racer.steerRate = racer.driftDir * PHYSICS.DRIFT_RATE_NEUTRAL;
           racer.slideVel = -racer.driftDir * 4.2;
+        } else {
+          racer.driftArmed = driftHeld;
         }
         racer.pendingDriftDir = 0;
       }
     } else {
       racer.airY = 0;
       racer.hopY = 0;
+    }
+
+    // Hopped straight up and still holding: the drift starts as soon as they pick a side
+    if (racer.driftArmed) {
+      if (!driftHeld || racer.drifting) racer.driftArmed = false;
+      else if (racer.hopTimer <= 0 && Math.abs(steerIn) > 0.3 && racer.speed > PHYSICS.MIN_DRIFT_SPEED) {
+        racer.driftArmed = false;
+        racer.drifting = true;
+        racer.driftDir = Math.sign(steerIn);
+        racer.driftCharge = 0;
+        racer.driftTier = 0;
+        racer.steerRate = racer.driftDir * PHYSICS.DRIFT_RATE_NEUTRAL;
+        racer.slideVel = -racer.driftDir * 4.2;
+      }
     }
 
     if (racer.drifting) {

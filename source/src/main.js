@@ -1,5 +1,6 @@
 import './style.css';
 import * as THREE from 'three';
+import { shiny, LIGHT } from './quality.js';
 import {
   TRACK_DEFINITIONS,
   LAYOUT_VERSION,
@@ -11,7 +12,9 @@ import {
 } from './tracks.js';
 import { createKartVisual } from './kart.js';
 import { setPortraitRenderer } from './portraits.js';
-import { createPerfGovernor } from './perf.js';
+import { createPerfGovernor, drawEverythingOnce, keepShaders } from './perf.js';
+import { portrait } from './portraits.js';
+import { viewport } from './viewport.js';
 import { createBanter } from './banter.js';
 import { createAwards } from './awards.js';
 import { createParty } from './party.js';
@@ -146,7 +149,9 @@ const audio = createAudioEngine();
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 setPortraitRenderer(renderer);
-const perf = createPerfGovernor(renderer, Math.min(window.devicePixelRatio || 1, input.isTouchDevice ? 1.5 : 1.75));
+const perf = createPerfGovernor(renderer, Math.min(window.devicePixelRatio || 1, LIGHT ? 1.35 : 1.75));
+const keepNewShaders = keepShaders(renderer);
+renderer.debug.checkShaderErrors = import.meta.env.DEV; // asking makes the phone wait for the answer
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -161,25 +166,23 @@ const chaseCam = createChaseCamera(camera);
 const party = createParty(scene);
 const awards = createAwards();
 
+let drawnW = 0;
+let drawnH = 0;
 function handleViewportResize() {
-  const w = window.visualViewport?.width || window.innerWidth;
-  const h = window.visualViewport?.height || window.innerHeight;
+  const w = viewport.width();
+  const h = viewport.height();
+  if (w === drawnW && h === drawnH) return;
+  drawnW = w;
+  drawnH = h;
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
-  const touchEl = document.getElementById('touch-controls');
-  if (touchEl) {
-    const showTouch = input.isTouchDevice || w <= 920 || h <= 520;
-    touchEl.classList.toggle('hidden', !showTouch);
-  }
+  document.getElementById('touch-controls')?.classList.toggle('hidden', !needsTouchControls());
 }
 
-window.addEventListener('resize', handleViewportResize);
-window.addEventListener('orientationchange', () => {
-  handleViewportResize();
-  setTimeout(handleViewportResize, 120);
-});
-window.visualViewport?.addEventListener('resize', handleViewportResize);
+const needsTouchControls = () => input.isTouchDevice || viewport.width() <= 920 || viewport.height() <= 520;
+
+viewport.start(handleViewportResize);
 
 // Unlock Web Audio on first user gesture anywhere (including iOS Safari touchstart/touchend)
 const unlockOnce = () => {
@@ -931,7 +934,7 @@ function rebuildTitleShowcaseKart() {
   // Festive snowy turntable disc right on the Start/Finish straight
   const disc = new THREE.Mesh(
     new THREE.CylinderGeometry(2.55, 2.8, 0.24, 24),
-    new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45, metalness: 0.1 })
+    shiny({ color: 0xf8fafc, roughness: 0.45, metalness: 0.1 })
   );
   disc.position.y = 0.12;
   disc.receiveShadow = true;
@@ -939,7 +942,7 @@ function rebuildTitleShowcaseKart() {
 
   const goldRing = new THREE.Mesh(
     new THREE.TorusGeometry(2.6, 0.1, 8, 28),
-    new THREE.MeshStandardMaterial({
+    shiny({
       color: 0xfacc15,
       emissive: 0xf59e0b,
       emissiveIntensity: 0.55,
@@ -992,6 +995,7 @@ function loadPreviewTrack(trackId, withShowcase = true) {
 }
 
 function showTitleScreen() {
+  viewport.wantSideways(false);
   app.screen = 'title';
   app.racers = [];
   app.menuStep = 'home';
@@ -1029,6 +1033,7 @@ function refreshTitleUI() {
 }
 
 function openLobbyScreen() {
+  viewport.wantSideways(false);
   app.screen = 'lobby';
   document.getElementById('speed-lines')?.classList.add('hidden');
   audio.updateEngine(null, false);
@@ -1094,6 +1099,7 @@ function endShow() {
 }
 
 function launchRaceWithRoster(trackId, roster, localId) {
+  viewport.wantSideways(true);
   clearSceneEntities();
   resetFinishOrder();
   input.setRaceInputActive?.(true);
@@ -1180,13 +1186,13 @@ function launchRaceWithRoster(trackId, roster, localId) {
   app.lastLocalRank = 0;
   banter.reset();
   warmGags();
+  app.racers.forEach((r) => portrait(r)); // the speech bubbles need these the moment someone talks
 
   chaseCam.reset();
   if (audio.setTrackTheme) audio.setTrackTheme(track.id);
   if (audio.setMusicState) audio.setMusicState({ finalLap: false, starActive: false });
   audio.startMusic();
 
-  const showTouch = input.isTouchDevice || window.innerWidth <= 920 || window.innerHeight <= 520;
   ui.renderRaceHUD({
     trackName: track.name,
     totalLaps: track.laps,
@@ -1195,7 +1201,7 @@ function launchRaceWithRoster(trackId, roster, localId) {
     muted: audio.isMuted(),
     musicEnabled: audio.isMusicEnabled(),
     autoAccel: input.getAutoAccel(),
-    showTouchControls: showTouch,
+    showTouchControls: needsTouchControls(),
     netRole: net.getRole(),
     input,
   });
@@ -1210,6 +1216,10 @@ function launchRaceWithRoster(trackId, roster, localId) {
     audio.playShowIntro();
   }
   updateWakeLock();
+  camera.position.copy(app.racers[0].worldPos).y += 4;
+  const tidy = drawEverythingOnce(renderer, scene, camera);
+  keepNewShaders();
+  tidy();
 }
 
 function showResultsScreen(overrideSorted = null) {
@@ -1771,6 +1781,7 @@ function tick(now) {
   smoothFps = smoothFps * 0.92 + Math.min(120, 1 / rawDt) * 0.08;
   lastFrameTime = now;
   elapsed += dt;
+  keepNewShaders();
   if (!app.paused || net.isOnline()) party.update(dt, (at) => audio.playFirework(Math.max(0.25, 1 - at.distanceTo(camera.position) / 160)));
 
   // Title Screen: Live 3D Hero Kart Showcase + Winter Track!
@@ -1794,11 +1805,11 @@ function tick(now) {
       );
       if (app.menuStep === 'setup' && app.activeTrack) {
         chaseCam.updateTitlePreview(app.activeTrack, elapsed);
-      } else if (chaseCam.updateShowcaseCamera && window.innerWidth > 900) {
+      } else if (chaseCam.updateShowcaseCamera && viewport.width() > 900) {
         // Offset framing slightly left so the hero kart shines cleanly on the right with full headroom!
         const offsetTarget = app.showcasePos.clone().add(new THREE.Vector3(-2.2, 0, 0));
         chaseCam.updateShowcaseCamera(offsetTarget, elapsed, 'desktop');
-      } else if (chaseCam.updateShowcaseCamera && window.innerHeight > window.innerWidth) {
+      } else if (chaseCam.updateShowcaseCamera && viewport.height() > viewport.width()) {
         // Portrait phone bottom-sheet layout: frame spinning 3D kart cleanly above the menu!
         chaseCam.updateShowcaseCamera(app.showcasePos, elapsed, 'mobile-top');
       } else if (app.activeTrack) {

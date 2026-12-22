@@ -5,6 +5,8 @@ import qrcode from 'qrcode-generator';
 import { TRACK_DEFINITIONS } from './tracks.js';
 import { ITEM_CATALOG } from './items.js';
 import { PHYSICS } from './physics.js';
+import { LIGHT } from './quality.js';
+import { viewport } from './viewport.js';
 import { buildInviteUrl, sanitizeRoomCode } from './net.js';
 import toyshopPhoto from './thumbs/toyshop.jpg?inline';
 import sistersPhoto from './thumbs/sisters.jpg?inline';
@@ -564,6 +566,18 @@ function renderHatSvgMarkup(hatId, colorHex) {
     <circle cx="62" cy="28" r="6.2" fill="#ffffff" stroke="#1e1b4b" stroke-width="2.3"/>`;
 }
 
+/** Changing the page costs a phone time even when the new words are the same as the old. */
+const shown = new WeakMap();
+function setText(el, text) {
+  if (!el || shown.get(el) === text) return;
+  shown.set(el, text);
+  el.textContent = text;
+}
+
+function setData(el, key, value) {
+  if (el.dataset[key] !== value) el.dataset[key] = value;
+}
+
 function driverFace(driver) {
   return `<img class="driver-avatar-svg driver-face" style="--kart:${driver?.color || '#e63946'}" src="${portrait(driver)}" alt="" draggable="false">`;
 }
@@ -619,7 +633,9 @@ export function createUIManager(rootEl, handlers) {
   let minimapCanvas = null;
   let minimapCtx = null;
   let minimapCssW = 0;
-  let minimapCssH = 0;
+  let minimapFor = 0; // the screen width it was measured at
+  let minimapCourse = null;
+  let minimapDrawnAt = 0;
   let hudEls = {};
   let currentScreen = '';
   let lastBannerKey = '';
@@ -704,6 +720,7 @@ export function createUIManager(rootEl, handlers) {
         <b>${escapeHtml(name)}</b>
         <span class="show-line">${escapeHtml(line)}</span>
       </div>
+      ${viewport.isSideways() ? '<div class="turn-hint"><i></i><b>Turn your phone sideways</b></div>' : ''}
       ${canSkip ? '<span class="show-skip">Tap to skip ▸▸</span>' : ''}`;
     if (canSkip) el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -1398,7 +1415,8 @@ export function createUIManager(rootEl, handlers) {
     clearTimeout(rankPopTimer);
     lastPlayerRank = 0;
     minimapCssW = 0;
-    minimapCssH = 0;
+    minimapCourse = null;
+    minimapDrawnAt = 0;
 
     const { trackName, totalLaps, speedClass, smartSteer, muted, musicEnabled, autoAccel, showTouchControls, input, netRole = 'offline' } =
       config;
@@ -1446,7 +1464,7 @@ export function createUIManager(rootEl, handlers) {
               <button class="hud-tool-btn ${autoAccel ? 'active' : ''}" id="hud-auto-btn" title="Auto-Accelerate">A</button>
               <button class="hud-tool-btn ${musicEnabled ? 'active' : ''}" id="hud-music-btn" title="Toggle Music">🎵</button>
               <button class="hud-tool-btn" id="hud-mute-btn" title="Toggle Sound">${muted ? '🔇' : '🔊'}</button>
-              <button class="hud-tool-btn" id="hud-pause-btn" title="Pause">⏸</button>
+              <button class="hud-tool-btn hud-pause" id="hud-pause-btn" title="Pause">⏸</button>
             </div>
             <div class="minimap-card">
               <canvas id="minimap-canvas" width="220" height="220"></canvas>
@@ -1475,36 +1493,40 @@ export function createUIManager(rootEl, handlers) {
         </div>
 
         <div class="touch-controls ${showTouchControls ? '' : 'hidden'}" id="touch-controls">
-          <div class="touch-left-pad">
-            <button class="touch-btn" id="touch-left" aria-label="Steer Left">◀<span class="lbl">LEFT</span></button>
-            <button class="touch-btn" id="touch-right" aria-label="Steer Right">▶<span class="lbl">RIGHT</span></button>
+          <div class="steer-zone" id="steer-zone" aria-label="Steer">
+            <div class="steer-pad" id="steer-pad">
+              <i class="steer-arrow">◀</i>
+              <span class="steer-knob" id="steer-knob"></span>
+              <i class="steer-arrow">▶</i>
+            </div>
           </div>
-          <div class="touch-right-stack">
-            <div class="touch-sub-row">
-              <button class="touch-sub-btn brake-btn" id="touch-brake" aria-label="Brake or Reverse">BRK</button>
-              <button class="touch-sub-btn gas-btn ${autoAccel ? 'hidden' : ''}" id="touch-gas" aria-label="Accelerate">GAS</button>
-            </div>
-            <div class="touch-right-pad">
-              <button class="touch-btn drift-btn" id="touch-drift" aria-label="Drift or Trick">🔥<span class="lbl">DRIFT</span></button>
-              <button class="touch-btn item-btn" id="touch-item" aria-label="Use Item" data-item="none">
-                <span class="touch-item-icon" id="touch-item-icon">${renderItemSvg(null, 'tch')}</span>
-                <span class="touch-charge-badge hidden" id="touch-item-charges">×3</span>
-                <span class="lbl" id="touch-item-lbl">ITEM</span>
-              </button>
-            </div>
+          <div class="thumb-zone" id="thumb-zone">
+            <button class="touch-btn brake-btn" id="touch-brake" aria-label="Brake or reverse">BRAKE</button>
+            <button class="touch-btn gas-btn ${autoAccel ? 'hidden' : ''}" id="touch-gas" aria-label="Accelerate">GAS</button>
+            <button class="touch-btn item-btn" id="touch-item" aria-label="Use item" data-item="none">
+              <span class="touch-item-icon" id="touch-item-icon">${renderItemSvg(null, 'tch')}</span>
+              <span class="touch-charge-badge hidden" id="touch-item-charges">×3</span>
+              <span class="lbl" id="touch-item-lbl">ITEM</span>
+            </button>
+            <button class="touch-btn drift-btn" id="touch-drift" aria-label="Drift or trick">🔥<span class="lbl">DRIFT</span></button>
           </div>
         </div>
       </div>
 
       <div class="screen-backdrop hidden" id="pause-overlay">
-        <div class="panel-card" style="max-width:390px;text-align:center;">
+        <div class="panel-card pause-card">
           <h2 class="game-title" style="font-size:30px;margin-bottom:12px;">${online ? 'MENU' : 'PAUSED'}</h2>
           ${online ? '<p style="font-size:13px;margin:0 0 10px;">The race is still running!</p>' : ''}
-          <div style="display:flex;flex-direction:column;gap:9px;">
+          <div class="pause-buttons">
             <button class="btn btn-primary" id="btn-resume">▶ Resume Race</button>
             ${netRole === 'guest' ? '' : '<button class="btn btn-ice" id="btn-restart">↻ Restart Track</button>'}
-            <button class="btn" id="btn-pause-smart">📡 Smart Steering: ${smartSteer ? 'ON' : 'OFF'}</button>
-            <button class="btn" id="btn-pause-auto">Auto-Accelerate: ${autoAccel ? 'ON' : 'OFF'}</button>
+            <div class="pause-options">
+              <button class="btn" id="btn-pause-smart">Steering help: ${smartSteer ? 'ON' : 'OFF'}</button>
+              <button class="btn" id="btn-pause-auto">Auto-drive: ${autoAccel ? 'ON' : 'OFF'}</button>
+              <button class="btn" id="btn-pause-music">Music: ${musicEnabled ? 'ON' : 'OFF'}</button>
+              <button class="btn" id="btn-pause-mute">Sound: ${muted ? 'OFF' : 'ON'}</button>
+              ${viewport.canTurn() ? `<button class="btn" id="btn-pause-turn">Screen: ${viewport.prefersUpright() ? 'UPRIGHT' : 'SIDEWAYS'}</button>` : ''}
+            </div>
             <button class="btn" id="btn-quit-title">🏠 Quit to Title</button>
           </div>
         </div>
@@ -1543,6 +1565,9 @@ export function createUIManager(rootEl, handlers) {
       smartBtn: rootEl.querySelector('#hud-smart-btn'),
       pauseAutoBtn: rootEl.querySelector('#btn-pause-auto'),
       pauseSmartBtn: rootEl.querySelector('#btn-pause-smart'),
+      pauseMusicBtn: rootEl.querySelector('#btn-pause-music'),
+      pauseMuteBtn: rootEl.querySelector('#btn-pause-mute'),
+      pauseTurnBtn: rootEl.querySelector('#btn-pause-turn'),
       touchItemBtn: rootEl.querySelector('#touch-item'),
       touchItemIcon: rootEl.querySelector('#touch-item-icon'),
       touchItemCharges: rootEl.querySelector('#touch-item-charges'),
@@ -1562,21 +1587,21 @@ export function createUIManager(rootEl, handlers) {
     rootEl.querySelector('#btn-quit-title')?.addEventListener('click', () => handlers.onQuitToTitle());
     hudEls.pauseAutoBtn?.addEventListener('click', () => handlers.onToggleAutoAccel());
     hudEls.pauseSmartBtn?.addEventListener('click', () => handlers.onToggleSmartSteer());
+    hudEls.pauseMusicBtn?.addEventListener('click', () => handlers.onToggleMusic());
+    hudEls.pauseMuteBtn?.addEventListener('click', () => handlers.onToggleMute());
+    hudEls.pauseTurnBtn?.addEventListener('click', () => viewport.setUpright(!viewport.prefersUpright()));
 
     if (input) {
       input.resetTouchBindings?.();
-      // Silky analog thumb-slide steering on mobile covering full pad container!
-      const leftPadEl = rootEl.querySelector('.touch-left-pad');
-      if (input.bindSteeringPad) {
-        input.bindSteeringPad(rootEl.querySelector('#touch-left'), rootEl.querySelector('#touch-right'), leftPadEl);
-      } else {
-        input.bindTouchControl(rootEl.querySelector('#touch-left'), 'left');
-        input.bindTouchControl(rootEl.querySelector('#touch-right'), 'right');
-      }
-      input.bindTouchControl(rootEl.querySelector('#touch-drift'), 'drift');
-      input.bindTouchControl(rootEl.querySelector('#touch-item'), 'item');
-      input.bindTouchControl(rootEl.querySelector('#touch-brake'), 'brake');
-      input.bindTouchControl(rootEl.querySelector('#touch-gas'), 'gas');
+      input.bindSteerZone(rootEl.querySelector('#steer-zone'), rootEl.querySelector('#steer-pad'), rootEl.querySelector('#steer-knob'));
+      input.bindThumbZone(rootEl.querySelector('#thumb-zone'), {
+        drift: hudEls.touchDriftBtn,
+        item: hudEls.touchItemBtn,
+        brake: hudEls.touchBrakeBtn,
+        gas: hudEls.touchGasBtn,
+      });
+      // Stops iPhones reading a thumb as a back swipe, a zoom or a long press
+      rootEl.querySelector('#touch-controls')?.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
       input.bindTouchControl(rootEl.querySelector('#hud-lookback-btn'), 'lookBack');
       // Also make the top-center Item Box directly tappable on touch devices!
       input.bindTouchControl(hudEls.itemBox, 'item');
@@ -1591,8 +1616,10 @@ export function createUIManager(rootEl, handlers) {
       const rank = player.rank || 1;
       const parts = formatOrdinalParts(rank);
       const rankBucket = rank === 1 ? '1' : rank === 2 ? '2' : rank === 3 ? '3' : 'other';
-      hudEls.pos.dataset.rank = rankBucket;
-      hudEls.pos.innerHTML = `<span class="pos-num">${parts.num}</span><sup class="pos-suf">${parts.suffix}</sup> <small>/ ${racers.length}</small>`;
+      if (rank !== lastPlayerRank) {
+        hudEls.pos.dataset.rank = rankBucket;
+        hudEls.pos.innerHTML = `<span class="pos-num">${parts.num}</span><sup class="pos-suf">${parts.suffix}</sup> <small>/ ${racers.length}</small>`;
+      }
       if (lastPlayerRank > 0 && rank !== lastPlayerRank && !state?.isIntro) {
         hudEls.pos.classList.remove('pos-up', 'pos-down');
         void hudEls.pos.offsetWidth;
@@ -1609,17 +1636,17 @@ export function createUIManager(rootEl, handlers) {
       const tSec = Math.max(0, state?.raceTime || 0);
       const mins = Math.floor(tSec / 60);
       const rem = tSec - mins * 60;
-      hudEls.timer.textContent = `${mins}:${rem < 10 ? '0' : ''}${rem.toFixed(1)}`;
+      setText(hudEls.timer, `${mins}:${rem < 10 ? '0' : ''}${rem.toFixed(1)}`);
     }
 
     if (hudEls.lap) {
       const displayLap = Math.min(track.laps, player.lap);
-      hudEls.lap.textContent = `LAP ${displayLap}/${track.laps}`;
+      setText(hudEls.lap, `LAP ${displayLap}/${track.laps}`);
     }
 
     if (hudEls.coins) {
       const c = player.coins || 0;
-      hudEls.coins.textContent = `🪙 ${c}/10`;
+      setText(hudEls.coins, `🪙 ${c}/10`);
       if (lastCoinCount >= 0 && c > lastCoinCount) {
         hudEls.coins.classList.add('pop');
         clearTimeout(flashTimerId);
@@ -1630,7 +1657,7 @@ export function createUIManager(rootEl, handlers) {
 
     if (hudEls.speed) {
       const kmh = Math.round(Math.abs(player.speed) * 2.45);
-      hudEls.speed.textContent = String(kmh);
+      setText(hudEls.speed, String(kmh));
     }
 
     // Drift charge bar (sourced strictly from PHYSICS tuning thresholds)
@@ -1685,13 +1712,14 @@ export function createUIManager(rootEl, handlers) {
         }
         hudEls.itemBox.classList.add('roulette');
         hudEls.itemBox.classList.remove('ready');
-        hudEls.itemBox.dataset.item = 'roulette';
+        setData(hudEls.itemBox, 'item', 'roulette');
         hudEls.itemCharges.classList.add('hidden');
         hudEls.itemName.classList.remove('hidden');
         hudEls.itemName.classList.add('is-spinning');
         if (hudEls.itemName.dataset.mode !== 'spin') {
-          hudEls.itemName.dataset.mode = 'spin';
+          setData(hudEls.itemName, 'mode', 'spin');
           hudEls.itemName.innerHTML = '<span class="prompt-desktop">TAP SPACE / ITEM TO STOP!</span><span class="prompt-mobile">TAP ITEM TO STOP!</span>';
+          shown.delete(hudEls.itemName);
         }
       } else if (activeItem) {
         const it = ITEM_CATALOG[activeItem];
@@ -1701,7 +1729,7 @@ export function createUIManager(rootEl, handlers) {
         }
         hudEls.itemBox.classList.remove('roulette');
         hudEls.itemBox.classList.add('ready');
-        hudEls.itemBox.dataset.item = activeItem;
+        setData(hudEls.itemBox, 'item', activeItem);
 
         // Fire golden starburst lock-in bounce the instant roulette finishes!
         if (lastRouletteActive) {
@@ -1709,13 +1737,13 @@ export function createUIManager(rootEl, handlers) {
         }
 
         if (activeItem === 'triple_cocoa' && activeCharges > 0) {
-          hudEls.itemCharges.textContent = `×${activeCharges}`;
+          setText(hudEls.itemCharges, `×${activeCharges}`);
           hudEls.itemCharges.classList.remove('hidden');
         } else {
           hudEls.itemCharges.classList.add('hidden');
         }
-        hudEls.itemName.textContent = it ? it.name : '';
-        hudEls.itemName.dataset.mode = 'name';
+        setText(hudEls.itemName, it ? it.name : '');
+        setData(hudEls.itemName, 'mode', 'name');
         hudEls.itemName.classList.remove('hidden', 'is-spinning');
       } else {
         if (lastRenderedHudItem !== 'none') {
@@ -1723,11 +1751,11 @@ export function createUIManager(rootEl, handlers) {
           lastRenderedHudItem = 'none';
         }
         hudEls.itemBox.classList.remove('roulette', 'ready');
-        hudEls.itemBox.dataset.item = 'none';
+        setData(hudEls.itemBox, 'item', 'none');
         hudEls.itemCharges.classList.add('hidden');
         hudEls.itemName.classList.add('hidden');
         hudEls.itemName.classList.remove('is-spinning');
-        hudEls.itemName.dataset.mode = 'none';
+        setData(hudEls.itemName, 'mode', 'none');
       }
     }
 
@@ -1741,9 +1769,9 @@ export function createUIManager(rootEl, handlers) {
         }
         hudEls.touchItemBtn.classList.add('is-roulette');
         hudEls.touchItemBtn.classList.remove('has-item');
-        hudEls.touchItemBtn.dataset.item = 'roulette';
+        setData(hudEls.touchItemBtn, 'item', 'roulette');
         hudEls.touchItemCharges.classList.add('hidden');
-        hudEls.touchItemLbl.textContent = 'STOP!';
+        setText(hudEls.touchItemLbl, 'STOP!');
       } else if (activeItem) {
         if (lastRenderedTouchItem !== activeItem) {
           hudEls.touchItemIcon.innerHTML = renderItemSvg(activeItem, 'tch');
@@ -1751,23 +1779,23 @@ export function createUIManager(rootEl, handlers) {
         }
         hudEls.touchItemBtn.classList.remove('is-roulette');
         hudEls.touchItemBtn.classList.add('has-item');
-        hudEls.touchItemBtn.dataset.item = activeItem;
+        setData(hudEls.touchItemBtn, 'item', activeItem);
         if (activeItem === 'triple_cocoa' && activeCharges > 0) {
-          hudEls.touchItemCharges.textContent = `×${activeCharges}`;
+          setText(hudEls.touchItemCharges, `×${activeCharges}`);
           hudEls.touchItemCharges.classList.remove('hidden');
         } else {
           hudEls.touchItemCharges.classList.add('hidden');
         }
-        hudEls.touchItemLbl.textContent = 'USE!';
+        setText(hudEls.touchItemLbl, 'USE!');
       } else {
         if (lastRenderedTouchItem !== 'none') {
           hudEls.touchItemIcon.innerHTML = renderItemSvg(null, 'tch');
           lastRenderedTouchItem = 'none';
         }
         hudEls.touchItemBtn.classList.remove('is-roulette', 'has-item');
-        hudEls.touchItemBtn.dataset.item = 'none';
+        setData(hudEls.touchItemBtn, 'item', 'none');
         hudEls.touchItemCharges.classList.add('hidden');
-        hudEls.touchItemLbl.textContent = 'ITEM';
+        setText(hudEls.touchItemLbl, 'ITEM');
       }
     }
 
@@ -1784,10 +1812,10 @@ export function createUIManager(rootEl, handlers) {
     // Incoming Threat Warning (Snowball / Blue Shell!)
     if (hudEls.warning) {
       if (player.incomingWarning === 'blueshell') {
-        hudEls.warning.textContent = '🔔 LAST ORDERS INCOMING!';
+        setText(hudEls.warning, '🔔 LAST ORDERS INCOMING!');
         hudEls.warning.classList.remove('hidden');
       } else if (player.incomingWarning === 'snowball') {
-        hudEls.warning.textContent = '⚠️ SNOWBALL INCOMING!';
+        setText(hudEls.warning, '⚠️ SNOWBALL INCOMING!');
         hudEls.warning.classList.remove('hidden');
       } else {
         hudEls.warning.classList.add('hidden');
@@ -1805,7 +1833,7 @@ export function createUIManager(rootEl, handlers) {
         hudEls.toast.classList.remove('hidden');
         if (state.toastText !== lastToastKey) {
           lastToastKey = state.toastText;
-          hudEls.toast.textContent = state.toastText;
+          setText(hudEls.toast, state.toastText);
           hudEls.toast.style.animation = 'none';
           void hudEls.toast.offsetWidth;
           hudEls.toast.style.animation = '';
@@ -1823,8 +1851,8 @@ export function createUIManager(rootEl, handlers) {
         const key = `${state.bannerText}|${state.bannerSub || ''}`;
         if (key !== lastBannerKey) {
           lastBannerKey = key;
-          hudEls.bannerBig.textContent = state.bannerText;
-          hudEls.bannerSub.textContent = state.bannerSub || '';
+          setText(hudEls.bannerBig, state.bannerText);
+          setText(hudEls.bannerSub, state.bannerSub || '');
           hudEls.bannerBig.style.animation = 'none';
           void hudEls.bannerBig.offsetWidth;
           hudEls.bannerBig.style.animation = '';
@@ -1846,15 +1874,20 @@ export function createUIManager(rootEl, handlers) {
     if (hudEls.pauseOverlay) {
       hudEls.pauseOverlay.classList.toggle('hidden', !state.paused);
     }
-    if (hudEls.muteBtn) hudEls.muteBtn.textContent = state.muted ? '🔇' : '🔊';
+    if (hudEls.muteBtn) setText(hudEls.muteBtn, state.muted ? '🔇' : '🔊');
     if (hudEls.musicBtn) hudEls.musicBtn.classList.toggle('active', Boolean(state.musicEnabled));
     if (hudEls.autoBtn) hudEls.autoBtn.classList.toggle('active', Boolean(state.autoAccel));
     if (hudEls.smartBtn) hudEls.smartBtn.classList.toggle('smart-active', Boolean(state.smartSteer));
-    if (hudEls.pauseAutoBtn) hudEls.pauseAutoBtn.textContent = `Auto-Accelerate: ${state.autoAccel ? 'ON' : 'OFF'}`;
-    if (hudEls.pauseSmartBtn) hudEls.pauseSmartBtn.textContent = `📡 Smart Steering: ${state.smartSteer ? 'ON' : 'OFF'}`;
+    if (state.paused) {
+      setText(hudEls.pauseAutoBtn, `Auto-drive: ${state.autoAccel ? 'ON' : 'OFF'}`);
+      setText(hudEls.pauseSmartBtn, `Steering help: ${state.smartSteer ? 'ON' : 'OFF'}`);
+      setText(hudEls.pauseMusicBtn, `Music: ${state.musicEnabled ? 'ON' : 'OFF'}`);
+      setText(hudEls.pauseMuteBtn, `Sound: ${state.muted ? 'OFF' : 'ON'}`);
+      setText(hudEls.pauseTurnBtn, `Screen: ${viewport.prefersUpright() ? 'UPRIGHT' : 'SIDEWAYS'}`);
+    }
     if (hudEls.touchGasBtn) hudEls.touchGasBtn.classList.toggle('hidden', Boolean(state.autoAccel));
     if (hudEls.touchDriftBtn) {
-      hudEls.touchDriftBtn.dataset.tier = player.drifting ? String(player.driftTier || 0) : '';
+      setData(hudEls.touchDriftBtn, 'tier', player.drifting ? String(player.driftTier || 0) : '');
     }
 
     // Speed Lines visual kick on boost
@@ -1864,7 +1897,12 @@ export function createUIManager(rootEl, handlers) {
       speedLinesEl.classList.toggle('hidden', !boosting || state.paused);
     }
 
-    drawMinimap(track, racers, player.id, state?.mapEntities || state?.items || null);
+    // The map is redrawn often enough to look live, not on every frame
+    const now = performance.now();
+    if (now - minimapDrawnAt > (LIGHT ? 90 : 45)) {
+      minimapDrawnAt = now;
+      drawMinimap(track, racers, player.id, state?.mapEntities || state?.items || null);
+    }
   }
 
   function resolveMinimapPoint(track, pt) {
@@ -1964,21 +2002,20 @@ export function createUIManager(rootEl, handlers) {
 
   function drawMinimap(track, racers, localId, mapEntities = null) {
     if (!minimapCtx || !minimapCanvas || !track) return;
-    const ctx = minimapCtx;
+    let ctx = minimapCtx;
 
     // Retina / HiDPI crisp canvas backing scale matched to rendered CSS size
-    const rect = minimapCanvas.getBoundingClientRect();
-    const cssSize = rect.width > 0 ? Math.min(rect.width, rect.height || rect.width) : 220;
+    if (!minimapCssW || minimapFor !== viewport.width()) {
+      minimapFor = viewport.width();
+      minimapCssW = minimapCanvas.offsetWidth || 220;
+    }
+    const cssSize = minimapCssW;
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     const targetPx = Math.max(220, Math.round(cssSize * dpr));
     if (minimapCanvas.width !== targetPx || minimapCanvas.height !== targetPx) {
       minimapCanvas.width = targetPx;
       minimapCanvas.height = targetPx;
-      minimapCssW = cssSize;
-      minimapCssH = cssSize;
-    } else if (minimapCssW === 0) {
-      minimapCssW = cssSize;
-      minimapCssH = cssSize;
+      minimapCourse = null;
     }
 
     const w = minimapCanvas.width;
@@ -1992,8 +2029,15 @@ export function createUIManager(rootEl, handlers) {
     const toX = (p) => pad + p.x * inner;
     const toY = (p) => pad + p.y * inner;
 
-    const pts = extractMinimapSamples(track);
-    if (pts.length > 2) {
+    // The course itself never changes, so it is drawn once and stamped in after that
+    if (minimapCourse && minimapCourse.track === track) {
+      ctx.drawImage(minimapCourse.canvas, 0, 0);
+    } else if (extractMinimapSamples(track).length > 2) {
+      const pts = extractMinimapSamples(track);
+      minimapCourse = { track, canvas: document.createElement('canvas') };
+      minimapCourse.canvas.width = w;
+      minimapCourse.canvas.height = h;
+      ctx = minimapCourse.canvas.getContext('2d');
       ctx.save();
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
@@ -2132,6 +2176,8 @@ export function createUIManager(rootEl, handlers) {
       ctx.restore();
 
       ctx.restore();
+      ctx = minimapCtx;
+      ctx.drawImage(minimapCourse.canvas, 0, 0);
     }
 
     // 7. Tiny gleaming gold diamonds for active Gift Box locations (extra pulsing ring on Double boxes!)
@@ -2458,7 +2504,7 @@ export function createUIManager(rootEl, handlers) {
           <div class="brand-badge">🏆 WEST LOTHIAN CUP CHAMPIONS</div>
           <div class="podium-champ-row">
             ${champion ? `<span class="podium-champ-avatar">${driverFace(champion)}</span>` : ''}
-            <h2 class="game-title" style="font-size:clamp(24px,4.8vw,38px);margin:0;">
+            <h2 class="game-title" style="font-size:clamp(24px,calc(4.8 * var(--vw)),38px);margin:0;">
               ${escapeHtml(champion?.name || 'Winner')} Wins the Cup!
             </h2>
           </div>

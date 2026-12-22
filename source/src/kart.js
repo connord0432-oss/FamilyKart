@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { shiny } from './quality.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { castOf } from './cast.js';
 import { kartGeometry, rearAxleGeometry, wheelGeometry, signatureHat } from './karts.js';
@@ -765,20 +766,20 @@ function getSharedMaterials() {
       polygonOffset: true,
       polygonOffsetFactor: -1,
     }),
-    rim: new THREE.MeshStandardMaterial({
+    rim: shiny({
       vertexColors: true,
       color: 0xffffff,
       roughness: 0.20,
       metalness: 0.72,
       envMapIntensity: 1.45,
     }),
-    driverMat: new THREE.MeshStandardMaterial({
+    driverMat: shiny({
       vertexColors: true,
       color: 0xffffff,
       roughness: 0.58,
       metalness: 0.04,
     }),
-    antenna: new THREE.MeshStandardMaterial({
+    antenna: shiny({
       vertexColors: true,
       color: 0xffffff,
       emissive: 0x22d3ee,
@@ -786,7 +787,7 @@ function getSharedMaterials() {
       metalness: 0.55,
       roughness: 0.22,
     }),
-    baubleShield: new THREE.MeshStandardMaterial({
+    baubleShield: shiny({
       vertexColors: true,
       color: 0xffffff,
       emissive: 0x7f1d1d,
@@ -794,14 +795,14 @@ function getSharedMaterials() {
       metalness: 0.72,
       roughness: 0.18,
     }),
-    snowballShield: new THREE.MeshStandardMaterial({
+    snowballShield: shiny({
       vertexColors: true,
       color: 0xffffff,
       emissive: 0x38bdf8,
       emissiveIntensity: 0.58,
       roughness: 0.28,
     }),
-    dizzyStars: new THREE.MeshStandardMaterial({
+    dizzyStars: shiny({
       vertexColors: true,
       color: 0xffffff,
       emissive: 0xf59e0b,
@@ -809,7 +810,7 @@ function getSharedMaterials() {
       metalness: 0.42,
       roughness: 0.18,
     }),
-    rescueDrone: new THREE.MeshStandardMaterial({
+    rescueDrone: shiny({
       vertexColors: true,
       color: 0xffffff,
       roughness: 0.36,
@@ -851,7 +852,7 @@ export function createKartVisual(profile, showNameplate = true) {
 
   const body = kartGeometry(cast.kart, colorHex);
 
-  const bodyMat = new THREE.MeshStandardMaterial({
+  const bodyMat = shiny({
     vertexColors: true,
     roughness: 0.42,
     metalness: 0.06,
