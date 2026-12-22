@@ -1,69 +1,86 @@
+import { LIGHT } from './quality.js';
+import { castOf } from './cast.js';
+import { TRACK_THEMES, STAR_THEME, MENU_THEME, noteHz } from './tunes.js';
+
 /**
- * Warm, Musical, Nintendo-Arcade Pure Web Audio API Synthesizer for West Lothian Cup.
+ * Every sound in the game, made from scratch with Web Audio.
  *
- * Architecture:
- * - Warmth & Dynamics Master Chain: sfxGain / musicGain -> highshelf (-4dB @ 5500Hz)
- *   -> DynamicsCompressorNode -> masterGain (0.58) -> destination, plus a gentle
- *   lowpass-filtered slapback echo send for bells, chimes, Rhodes lead & harp arps.
- * - Cozy Purring Kart Engine: Soft sine sub-purr (52-125Hz) + deeply lowpassed warm
- *   triangle (170-380Hz, Q=0.8) at polite volume (0.032-0.055), zero sawtooth buzz,
- *   and soft pink-noise drift glide (0.025-0.038).
- * - Sample-Accurate Lookahead Music Sequencer: 105ms lookahead on ctx.currentTime
- *   driven by a lightweight 30ms scheduler tick (zero setInterval groove jitter!).
- * - 3 Catchy Original Mario Kart-Style Themes (8-bar loops, zero harsh square waves):
- *     'toyshop'   - Livi Toy Night (music box, C major)
- *     'sisters'   - The Five Sisters (fiddle reel, A minor)
- *     'dechmont'  - The Dechmont Incident (theremin, E minor)
- *   Plus 1.12x Final Lap tempo boost and sparkling Star Power arpeggio theme!
+ *   effects ─────────────┐
+ *   engine, tyres, wind ─┼─> low cut ─> tilt ─> compressor ─> master ─> soft clip ─> speaker
+ *   music ─> duck ───────┘
+ *
+ * It is mixed for a phone speaker, which plays next to nothing under 300 Hz: anything low also
+ * has overtones higher up, so it is still there on a phone and still deep on headphones. The
+ * tunes themselves are in tunes.js.
  */
+const LOOKAHEAD = 0.18; // seconds of music booked in advance, so a slow frame can't trip it up
+const SCHEDULER_MS = 45;
+const MASTER_LEVEL = 0.92;
+const MUSIC_LEVEL = 0.62;
+const SFX_LEVEL = 1;
+const ENGINE_LEVEL = 0.26;
+const FINAL_LAP_TEMPO = 1.16;
+const FINAL_LAP_KEY = 2 ** (2 / 12); // and up a tone
+const MAX_VOICES = 56;
+
+/** How loud each effect is, so that all of them can be balanced in one place. */
+const LEVELS = {
+  playHop: 1.41, playLand: 1.6, playDriftTier: 1.21, playBoost: 1.29, playCocoaBoost: 2.06, playMushroomBounce: 3.02, playAbyssFall: 0.59,
+  playLakituRescue: 1.1, playBoostRing: 1.26, playRocketStart: 1.46, playTrick: 1.21, playCoin: 1.14, playSlipstream: 2.03,
+  playItemPickup: 1.11, playShieldBlock: 1.8, playBlueShellLaunch: 2.04, playBlueShellWarning: 2.2, playBlueShellImpact: 1.72,
+  playRouletteTick: 1.82, playItemAward: 0.94, playSnowballThrow: 1.69, playBaubleDrop: 1.84, playStarActivate: 1.14, playVoice: 1,
+  playKartNoise: 1, playSleigh: 1.44, playBlizzard: 1.63, playHit: 2.2, playParp: 2.23, playShowIntro: 1.65, playFirework: 1.79,
+  playDrumroll: 0.84, playGag: 0.73, playGotcha: 2.12, playWallBump: 2.43, playCountdown: 0.81, playLap: 1.16, playFinish: 1.26,
+  playUiClick: 1.86, playUiSelect: 1.09, playUiBack: 1.38, playUiToggle: 1.3, playUiStart: 1, playOvertake: 1.1, playOvertaken: 1.93,
+  playLanternNote: 0.98, playPianoKey: 1.16,
+};
+
+/**
+ * What each kart sounds like: [pitch, how much it putters, overtones 1, 2, 3...]. The overtones
+ * do the work on a phone; the first one is only heard on headphones.
+ */
+const ENGINES = {
+  whistle: [1.12, 0.2, [0.7, 0.6, 0.5, 0.42, 0.2, 0.16, 0.06]], // teapot
+  squeak: [0.86, 0.42, [0.7, 0.8, 0.45, 0.5, 0.16, 0.12, 0.05]], // bathtub, bubbling
+  rattle: [1.2, 0.3, [0.5, 0.5, 0.55, 0.3, 0.32, 0.12, 0.16]], // trolley
+  moo: [0.8, 0.26, [0.8, 0.8, 0.6, 0.55, 0.3, 0.2, 0.1]],
+  honk: [1.16, 0.18, [0.8, 0.25, 0.62, 0.16, 0.36, 0.08, 0.16]], // flamingo, hollow
+  growl: [0.76, 0.5, [0.7, 0.8, 0.7, 0.6, 0.42, 0.3, 0.2]],
+  squawk: [1.26, 0.24, [0.6, 0.5, 0.42, 0.36, 0.16, 0.12, 0.05]],
+  parp: [0.94, 0.34, [0.9, 0.3, 0.7, 0.2, 0.42, 0.1, 0.2]], // roundabout
+};
+
+const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+
 export function createAudioEngine() {
   let ctx = null;
   let masterGain = null;
-  let warmthFilter = null;
-  let compressor = null;
+  let mixBus = null;
   let sfxGain = null;
   let musicGain = null;
-  let fxSend = null;
-  let echoDelay = null;
-  let echoFilter = null;
-  let echoFeedback = null;
-  let echoWet = null;
+  let musicDuck = null;
+  let echoIn = null;
+  let musicEcho = null;
 
-  // Cozy purring kart engine nodes
-  let engineSubOsc = null;
-  let engineSubGain = null;
-  let engineTriOsc = null;
-  let engineTriGain = null;
-  let engineOvertoneOsc = null;
-  let engineOvertoneGain = null;
-  let engineFilter = null;
-  let engineGain = null;
-
-  // Ultra-soft drift tire glide (pink noise)
-  let driftNoiseNode = null;
-  let driftFilter = null;
-  let driftGain = null;
+  // One lot of nodes that runs for the whole race: the engine, a rival's engine, tyres and wind
+  let engine = null;
 
   let muted = false;
   let musicEnabled = true;
   let racingAudioActive = false;
+  let introActive = false;
   let musicMode = 'off'; // 'off' | 'menu' | 'race'
 
-  // Lookahead sequencer state
+  // Sequencer
   let musicRunning = false;
   let schedulerTimer = null;
   let nextNoteTime = 0;
   let musicStep = 0;
-  let lastThemeKey = '';
+  let playing = ''; // which tune the step counter belongs to
   let currentTheme = 'toyshop';
   let finalLapMode = false;
   let starMusicMode = false;
-
-  const LOOKAHEAD_SEC = 0.105;
-  const SCHEDULER_INTERVAL_MS = 30;
-  const MASTER_LEVEL = 0.58;
-  const MUSIC_LEVEL = 0.36;
-  const SFX_LEVEL = 0.84;
 
   // Track countdown rev activity so updateEngine(racer, false) doesn't fight updateCountdownRev
   let lastCountdownRevMs = 0;
@@ -72,9 +89,13 @@ export function createAudioEngine() {
   let lastRouletteTickMs = 0;
   let autoRouletteStep = 0;
 
-  // Noise buffers: warm pink noise (whooshes, drifts, snares) + white noise (tiny shaker)
   let pinkNoiseBuffer = null;
   let whiteNoiseBuffer = null;
+  let drums = null;
+  let waves = new Map();
+  let sends = new Map();
+  let level = 1; // set by the wrapper round each effect, from LEVELS
+  const voiceEnds = new Float64Array(MAX_VOICES);
 
   try {
     if (typeof localStorage !== 'undefined') {
@@ -125,166 +146,287 @@ export function createAudioEngine() {
     return buffer;
   }
 
-  function ensureInit() {
-    if (ctx) {
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
-      return true;
-    }
+  /** The drum kit, drawn once into short samples so that each hit costs two nodes, not six. */
+  function makeDrums(audioCtx) {
+    const rate = audioCtx.sampleRate;
+    const make = (seconds, fn) => {
+      const buffer = audioCtx.createBuffer(1, Math.floor(rate * seconds), rate);
+      const data = buffer.getChannelData(0);
+      const tail = Math.floor(rate * 0.004);
+      for (let i = 0; i < data.length; i++) data[i] = fn(i / rate, i) * Math.min(1, (data.length - i) / tail);
+      return buffer;
+    };
+    const sweep = (from, to, fall) => {
+      let phase = 0;
+      return (t) => {
+        phase += ((to + (from - to) * Math.exp(-t / fall)) * 2 * Math.PI) / rate;
+        return Math.sin(phase);
+      };
+    };
+    const noise = () => Math.random() * 2 - 1;
+    // Low thump for headphones, knock at 200-700 Hz for phones
+    const thump = sweep(190, 52, 0.03);
+    const knock = sweep(720, 210, 0.012);
+    const kick = make(0.2, (t) => Math.tanh(thump(t) * 1.7) * 0.62 * Math.exp(-t / 0.055) + knock(t) * 0.5 * Math.exp(-t / 0.022));
+    const skin = sweep(330, 128, 0.02);
+    const slap = sweep(900, 420, 0.01);
+    const bodhran = make(0.16, (t) => skin(t) * 0.7 * Math.exp(-t / 0.045) + slap(t) * 0.3 * Math.exp(-t / 0.014));
+    let low = 0;
+    let lower = 0;
+    const tap = sweep(300, 190, 0.02);
+    const snare = make(0.15, (t) => {
+      low += (noise() - low) * 0.42;
+      lower += (low - lower) * 0.09;
+      return (low - lower) * 1.15 * Math.exp(-t / 0.036) + tap(t) * 0.35 * Math.exp(-t / 0.026);
+    });
+    let hp = 0;
+    const shaker = make(0.06, (t) => {
+      const n = noise();
+      hp += (n - hp) * 0.5;
+      return (n - hp) * 0.7 * Math.min(1, t / 0.006) * Math.exp(-t / 0.013);
+    });
+    const partials = [2093, 2637, 3322, 4186, 4978, 5920];
+    const jingle = make(0.2, (t) => partials.reduce((s, f, i) => s + Math.sin(f * 6.2832 * t + i) / (2.2 + i), 0) * 0.42 * Math.min(1, t / 0.004) * Math.exp(-t / 0.045));
+    const wood = make(0.06, (t) => Math.sin(6.2832 * 1180 * t) * 0.6 * Math.exp(-t / 0.009) + Math.sin(6.2832 * 590 * t) * 0.4 * Math.exp(-t / 0.014));
+    const blip = make(0.09, (t) => Math.sin(6.2832 * (t < 0.035 ? 1318.5 : 987.8) * t) * 0.6 * Math.min(1, t / 0.003) * Math.exp(-t / 0.03));
+    return { kick, bodhran, snare, shaker, jingle, tock: wood, blip };
+  }
 
+  /** A single oscillator with its overtones built in, in place of one oscillator for each. */
+  function wave(...overtones) {
+    const key = overtones.join();
+    if (!waves.has(key)) {
+      const imag = new Float32Array(overtones.length + 1);
+      overtones.forEach((v, i) => (imag[i + 1] = v));
+      waves.set(key, ctx.createPeriodicWave(new Float32Array(imag.length), imag, { disableNormalization: true }));
+    }
+    return waves.get(key);
+  }
+
+  function gain(value, dest) {
+    const g = ctx.createGain();
+    g.gain.value = value;
+    if (dest) g.connect(dest);
+    return g;
+  }
+
+  function filter(type, frequency, q, dest) {
+    const f = ctx.createBiquadFilter();
+    f.type = type;
+    f.frequency.value = frequency;
+    f.Q.value = q;
+    if (dest) f.connect(dest);
+    return f;
+  }
+
+  function oscillator(shape, frequency, dest) {
+    const o = ctx.createOscillator();
+    if (typeof shape === 'string') o.type = shape;
+    else o.setPeriodicWave(shape);
+    o.frequency.value = frequency;
+    if (dest) o.connect(dest);
+    return o;
+  }
+
+  function ensureInit() {
+    if (ctx) return true;
     if (typeof window === 'undefined') return false;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return false;
 
     try {
       ctx = new AudioCtx();
+      waves = new Map();
+      sends = new Map();
+      voiceEnds.fill(0);
       pinkNoiseBuffer = createPinkNoiseBuffer(ctx, 2.0);
       whiteNoiseBuffer = createWhiteNoiseBuffer(ctx, 1.0);
+      drums = makeDrums(ctx);
 
-      // Master output bus with warm high-shelf & smooth dynamics compressor
-      masterGain = ctx.createGain();
-      masterGain.gain.value = muted ? 0 : MASTER_LEVEL;
-      masterGain.connect(ctx.destination);
+      // Straight up to 0.7, then rounds off: whatever piles up, it never crackles
+      const clip = ctx.createWaveShaper();
+      const curve = new Float32Array(1025);
+      for (let i = 0; i < curve.length; i++) {
+        const x = (i / 512 - 1) * 2;
+        const a = Math.abs(x);
+        curve[i] = Math.sign(x) * (a < 0.7 ? a : 0.7 + 0.27 * Math.tanh((a - 0.7) / 0.27));
+      }
+      clip.curve = curve;
+      clip.connect(ctx.destination);
+      const half = gain(0.5, clip); // the curve covers -2 to 2
 
-      compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -16;
-      compressor.knee.value = 20;
+      masterGain = gain(muted ? 0 : MASTER_LEVEL, half);
+
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -18;
+      compressor.knee.value = 14;
       compressor.ratio.value = 4;
-      compressor.attack.value = 0.008;
-      compressor.release.value = 0.18;
+      compressor.attack.value = 0.006;
+      compressor.release.value = 0.16;
       compressor.connect(masterGain);
 
-      warmthFilter = ctx.createBiquadFilter();
-      warmthFilter.type = 'highshelf';
-      warmthFilter.frequency.value = 5500;
-      warmthFilter.gain.value = -4.0;
-      warmthFilter.connect(compressor);
+      const tilt = filter('highshelf', 5500, 0.7, compressor);
+      tilt.gain.value = -3;
+      // Bass a phone can't play would only make the compressor squash what it can
+      mixBus = filter('highpass', LIGHT ? 95 : 45, 0.7, tilt);
 
-      sfxGain = ctx.createGain();
-      sfxGain.gain.value = SFX_LEVEL;
-      sfxGain.connect(warmthFilter);
+      sfxGain = gain(SFX_LEVEL, mixBus);
+      musicDuck = gain(1, mixBus);
+      musicGain = gain(musicEnabled ? MUSIC_LEVEL : 0, musicDuck);
 
-      musicGain = ctx.createGain();
-      musicGain.gain.value = musicEnabled ? MUSIC_LEVEL : 0;
-      musicGain.connect(warmthFilter);
+      // Soft slapback echo for bells and leads. The music has its own way in, so it ducks too.
+      echoIn = ctx.createDelay(0.6);
+      echoIn.delayTime.value = 0.21;
+      const echoTone = filter('lowpass', 2300, 0.5, null);
+      echoIn.connect(echoTone);
+      echoTone.connect(gain(0.19, echoIn));
+      echoTone.connect(gain(0.2, mixBus));
+      musicEcho = gain(1, echoIn);
 
-      // Soft warm slapback echo send for Rhodes lead, bells, coin & harp chimes
-      fxSend = ctx.createGain();
-      fxSend.gain.value = 1.0;
-
-      echoDelay = ctx.createDelay(0.6);
-      echoDelay.delayTime.value = 0.21;
-
-      echoFilter = ctx.createBiquadFilter();
-      echoFilter.type = 'lowpass';
-      echoFilter.frequency.value = 2300;
-      echoFilter.Q.value = 0.5;
-
-      echoFeedback = ctx.createGain();
-      echoFeedback.gain.value = 0.19;
-
-      echoWet = ctx.createGain();
-      echoWet.gain.value = 0.16;
-
-      fxSend.connect(echoDelay);
-      echoDelay.connect(echoFilter);
-      echoFilter.connect(echoFeedback);
-      echoFeedback.connect(echoDelay);
-      echoFilter.connect(echoWet);
-      echoWet.connect(warmthFilter);
-
-      // Cozy Soft Purring Kart Engine (Sine sub-purr + deeply lowpassed warm triangle)
-      engineFilter = ctx.createBiquadFilter();
-      engineFilter.type = 'lowpass';
-      engineFilter.frequency.value = 210;
-      engineFilter.Q.value = 0.8;
-
-      engineGain = ctx.createGain();
-      engineGain.gain.value = 0.0001;
-
-      engineSubOsc = ctx.createOscillator();
-      engineSubOsc.type = 'sine';
-      engineSubOsc.frequency.value = 56;
-      engineSubGain = ctx.createGain();
-      engineSubGain.gain.value = 0.68;
-
-      engineTriOsc = ctx.createOscillator();
-      engineTriOsc.type = 'triangle';
-      engineTriOsc.frequency.value = 64;
-      engineTriGain = ctx.createGain();
-      engineTriGain.gain.value = 0.42;
-
-      engineOvertoneOsc = ctx.createOscillator();
-      engineOvertoneOsc.type = 'sine';
-      engineOvertoneOsc.frequency.value = 128;
-      engineOvertoneGain = ctx.createGain();
-      engineOvertoneGain.gain.value = 0.14;
-
-      engineSubOsc.connect(engineSubGain);
-      engineSubGain.connect(engineFilter);
-      engineTriOsc.connect(engineTriGain);
-      engineTriGain.connect(engineFilter);
-      engineOvertoneOsc.connect(engineOvertoneGain);
-      engineOvertoneGain.connect(engineFilter);
-
-      engineFilter.connect(engineGain);
-      engineGain.connect(sfxGain);
-
-      engineSubOsc.start();
-      engineTriOsc.start();
-      engineOvertoneOsc.start();
-
-      // Ultra-Soft Drift Tire Glide (pink noise through gentle mid-low bandpass)
-      driftNoiseNode = ctx.createBufferSource();
-      driftNoiseNode.buffer = pinkNoiseBuffer;
-      driftNoiseNode.loop = true;
-
-      driftFilter = ctx.createBiquadFilter();
-      driftFilter.type = 'bandpass';
-      driftFilter.frequency.value = 700;
-      driftFilter.Q.value = 1.05;
-
-      driftGain = ctx.createGain();
-      driftGain.gain.value = 0.0001;
-
-      driftNoiseNode.connect(driftFilter);
-      driftFilter.connect(driftGain);
-      driftGain.connect(sfxGain);
-      driftNoiseNode.start();
-
+      buildEngine();
       return true;
     } catch (_) {
+      ctx = null;
       return false;
     }
   }
 
+  function buildEngine() {
+    const e = { sound: '', at: 0, gear: 0, shiftAt: -9, settled: 0, rpm: 0, air: 0, rivalGap: 99, rivalAt: 0 };
+    const out = gain(ENGINE_LEVEL, mixBus);
+    e.level = gain(0.0001, out);
+    e.tone = filter('lowpass', 420, 0.6, e.level);
+    e.putter = gain(1, e.tone);
+    const shape = wave(...ENGINES.whistle[2]);
+    e.oscA = oscillator(shape, 60, e.putter);
+    e.oscB = oscillator(shape, 60.4, e.putter);
+    e.beat = oscillator('sine', 14, null);
+    e.beatDepth = gain(0.2, e.putter.gain);
+    e.beat.connect(e.beatDepth);
+
+    e.rivalLevel = gain(0.0001, null);
+    if (ctx.createStereoPanner) {
+      e.pan = ctx.createStereoPanner();
+      e.rivalLevel.connect(e.pan);
+      e.pan.connect(out);
+    } else e.rivalLevel.connect(out);
+    e.rival = oscillator(wave(0.4, 0.5, 0.55, 0.35, 0.3, 0.15), 90, filter('lowpass', 1100, 0.6, e.rivalLevel));
+
+    // One loop of noise feeds both the tyres and the wind
+    e.noise = ctx.createBufferSource();
+    e.noise.buffer = pinkNoiseBuffer;
+    e.noise.loop = true;
+    e.tyreLevel = gain(0.0001, out);
+    e.tyres = filter('bandpass', 900, 2.6, e.tyreLevel);
+    e.windLevel = gain(0.0001, out);
+    e.wind = filter('bandpass', 600, 0.6, e.windLevel);
+    e.noise.connect(e.tyres);
+    e.noise.connect(e.wind);
+
+    for (const o of [e.oscA, e.oscB, e.beat, e.rival, e.noise]) o.start();
+    engine = e;
+  }
+
+  // -------------------------------------------------------------------------
+  // Waking up. A phone call, an alarm, the lock screen or another app can leave an iPhone's sound
+  // 'interrupted', or claiming to be 'running' with its clock stopped. So never trust the state:
+  // look at whether the clock moves, and try something stronger each time it doesn't.
+  // -------------------------------------------------------------------------
+  let stuck = 0; // 0 fine, 1 resume didn't do it, 2 nor did suspend and resume
+  let checking = false;
+  let tapped = -1e9;
+  let clock = -1;
+  let clockMs = 0;
+
+  const hidden = () => typeof document !== 'undefined' && document.hidden;
+  const hush = (promise) => promise?.catch?.(() => {});
+
+  /** `tap` = we are inside a finger press, the only time an iPhone lets sound start. */
+  function wake(tap = false) {
+    if (!ctx || hidden()) return;
+    if (stuck >= 2 && tap) {
+      // Out of ideas: throw it away and start again
+      const old = ctx;
+      ctx = null;
+      stuck = 0;
+      hush(old.close?.());
+      if (!ensureInit()) return;
+      nextNoteTime = ctx.currentTime + 0.06;
+      hush(ctx.resume());
+    } else if (stuck >= 1 && ctx.state === 'running') {
+      hush(ctx.suspend());
+      hush(ctx.resume());
+    } else hush(ctx.resume());
+    check();
+  }
+
+  function check() {
+    if (checking || !ctx) return;
+    checking = true;
+    const was = ctx;
+    const from = ctx.currentTime;
+    setTimeout(() => {
+      checking = false;
+      if (ctx !== was || hidden()) return;
+      if (ctx.currentTime > from) {
+        stuck = 0;
+        return;
+      }
+      stuck = Math.min(2, stuck + 1);
+      if (stuck === 1) wake(); // the second try needs no tap on most phones
+    }, 260);
+  }
+
   function unlock() {
+    tapped = nowMs();
+    if (ctx && ctx.state === 'running' && !stuck) return;
     // Without this an iPhone with its ring switch off plays the whole game in silence
     if (navigator.audioSession) navigator.audioSession.type = 'playback';
-    if (!ensureInit() || !ctx) return;
-    // iOS Safari unlock: play a silent 1-sample buffer inside user gesture if not yet running
+    if (!ensureInit()) return;
     if (ctx.state !== 'running') {
+      // Older iPhones only start once something has been played during a press
       try {
-        const silentBuf = ctx.createBuffer(1, 1, 22050);
         const src = ctx.createBufferSource();
-        src.buffer = silentBuf;
+        src.buffer = ctx.createBuffer(1, 1, 22050);
         src.connect(ctx.destination);
         src.start(0);
       } catch (_) {}
-      ctx.resume().catch(() => {});
+    }
+    wake(true);
+  }
+
+  function handleVisibilityChange(isHidden) {
+    if (!ctx) return;
+    if (isHidden) hush(ctx.suspend());
+    else {
+      wake();
+      check();
     }
   }
 
-  function handleVisibilityChange(hidden) {
-    if (!ctx) return;
-    if (hidden) {
-      if (ctx.state === 'running') {
-        ctx.suspend().catch(() => {});
-      }
-    } else if (!muted) {
-      ctx.resume().catch(() => {});
+  if (typeof window !== 'undefined') {
+    // Coming back from a call or the app switcher doesn't always count as a visibility change
+    for (const type of ['pageshow', 'focus']) window.addEventListener(type, () => (ctx?.state === 'running' ? check() : wake()));
+  }
+
+  /** Runs with the music: notices a clock that has quietly stopped. */
+  function watchClock() {
+    if (!ctx || ctx.state !== 'running' || hidden()) {
+      clock = -1;
+      return;
     }
+    if (ctx.currentTime !== clock) {
+      clock = ctx.currentTime;
+      clockMs = nowMs();
+    } else if (nowMs() - clockMs > 700) {
+      clockMs = nowMs();
+      check();
+    }
+  }
+
+  /** Notes sent to a sleeping context would all go off at once when it wakes. */
+  function awake() {
+    return !muted && ensureInit() && (ctx.state === 'running' || nowMs() - tapped < 600);
   }
 
   function setMuted(val) {
@@ -311,296 +453,261 @@ export function createAudioEngine() {
     }
   }
 
-  // -------------------------------------------------------------------------
-  // Continuous Soft Purring Kart Engine & Countdown Revving
-  // -------------------------------------------------------------------------
-  function smoothstep(edge0, edge1, x) {
-    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-    return t * t * (3 - 2 * t);
+  /** Dip the music to `depth` for a moment so that something else can be heard. */
+  function duck(depth = 0.45, hold = 0.35, back = 0.6) {
+    if (!ctx || !musicDuck) return;
+    const now = ctx.currentTime;
+    for (const [node, to] of [[musicDuck.gain, depth], [musicEcho.gain, depth]]) {
+      node.cancelScheduledValues(now);
+      node.setTargetAtTime(to, now, 0.02);
+      node.setTargetAtTime(1, now + hold, back / 3);
+    }
   }
 
-  function computeGearModulatedRpm(spdRatio) {
-    const g1 = spdRatio * 1.08;
-    const g2 = 0.34 + (spdRatio - 0.38) * 0.96;
-    const g3 = 0.66 + (spdRatio - 0.78) * 0.88;
+  // -------------------------------------------------------------------------
+  // Engine, tyres, wind and whoever is right behind you
+  // -------------------------------------------------------------------------
+  function tuneEngine(racer) {
+    const sound = castOf(racer).voice.sig;
+    if (engine.sound === sound) return;
+    engine.sound = sound;
+    const shape = wave(...(ENGINES[sound] || ENGINES.whistle)[2]);
+    engine.oscA.setPeriodicWave(shape);
+    engine.oscB.setPeriodicWave(shape);
+  }
 
-    const blend12 = smoothstep(0.35, 0.42, spdRatio);
-    const blend23 = smoothstep(0.75, 0.83, spdRatio);
-
-    const lowMid = g1 + (g2 - g1) * blend12;
-    return Math.max(0, Math.min(1.25, lowMid + (g3 - lowMid) * blend23));
+  /** rpm 0 to 1.3, load 0 to 1 (how hard it is working) */
+  function setEngine(rpm, load, volume, now) {
+    const [pitch, putter] = ENGINES[engine.sound] || ENGINES.whistle;
+    const f = (50 + rpm * 62) * pitch;
+    engine.oscA.frequency.setTargetAtTime(f, now, 0.045);
+    engine.oscB.frequency.setTargetAtTime(f * 1.006 + 0.3, now, 0.045);
+    engine.beat.frequency.setTargetAtTime(f / 4, now, 0.06);
+    engine.beatDepth.gain.setTargetAtTime(putter * (1 - 0.55 * Math.min(1, rpm)), now, 0.08);
+    engine.tone.frequency.setTargetAtTime(330 + rpm * 420 + load * 520, now, 0.06);
+    engine.level.gain.setTargetAtTime(volume, now, 0.06);
   }
 
   function updateCountdownRev(revAmount = 0) {
-    if (!ctx || !engineGain) return;
+    if (!ctx || !engine) return;
+    lastCountdownRevMs = nowMs();
     const now = ctx.currentTime;
-    lastCountdownRevMs = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-
     const rev = Math.max(0, Math.min(1.4, revAmount || 0));
-    const purr = rev > 0.82 ? Math.sin(now * 42) * 2.2 * Math.min(1, (rev - 0.82) * 3) : 0;
-    const baseFreq = 54 + Math.min(1.2, rev) * 58 + purr; // 54Hz -> ~124Hz cozy purr
-
-    engineSubOsc.frequency.setTargetAtTime(Math.max(52, baseFreq * 0.92), now, 0.045);
-    engineTriOsc.frequency.setTargetAtTime(baseFreq, now, 0.045);
-    engineOvertoneOsc.frequency.setTargetAtTime(baseFreq * 1.996, now, 0.045);
-    engineFilter.frequency.setTargetAtTime(175 + Math.min(1.2, rev) * 185, now, 0.05);
-    engineGain.gain.setTargetAtTime(0.030 + Math.min(1.15, rev) * 0.025, now, 0.05);
-    driftGain.gain.setTargetAtTime(0.0001, now, 0.05);
+    const shiver = rev > 0.82 ? Math.sin(now * 42) * 0.04 : 0;
+    setEngine(0.1 + rev * 0.85 + shiver, rev * 0.8, 0.07 + Math.min(1.15, rev) * 0.07, now);
+    engine.tyreLevel.gain.setTargetAtTime(0.0001, now, 0.05);
   }
 
-  function updateEngine(racer, active) {
-    const wasActive = racingAudioActive;
+  /** @param racers everybody, for the sound of a rival close by */
+  function updateEngine(racer, active, racers = null) {
+    const was = racingAudioActive;
     racingAudioActive = Boolean(active);
-    if (!ctx || !engineGain) return;
+    introActive = Boolean(racer) && !active;
+    if (!ctx || !engine) return;
     const now = ctx.currentTime;
-    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-    if (racingAudioActive && !wasActive && musicRunning) {
-      nextNoteTime = now + 0.04;
-    }
+    if (racingAudioActive && !was && musicRunning) nextNoteTime = now + 0.04;
 
     if (!racingAudioActive || !racer) {
-      if (racer && ((racer.rocketRev || 0) > 0.02 || nowMs - lastCountdownRevMs < 120)) {
-        if ((racer.rocketRev || 0) > 0.02 && nowMs - lastCountdownRevMs >= 120) {
+      engine.at = 0;
+      if (racer) {
+        tuneEngine(racer);
+        if (nowMs() - lastCountdownRevMs < 120) return;
+        if ((racer.rocketRev || 0) > 0.02) {
           updateCountdownRev(racer.rocketRev);
+          return;
         }
-        return;
       }
-      engineGain.gain.setTargetAtTime(0.0001, now, 0.09);
-      driftGain.gain.setTargetAtTime(0.0001, now, 0.07);
+      if (was || engine.on) {
+        for (const g of [engine.level, engine.tyreLevel, engine.windLevel, engine.rivalLevel]) g.gain.setTargetAtTime(0.0001, now, 0.08);
+        engine.on = false;
+      }
       return;
     }
 
-    const spdRatio = Math.min(1.4, Math.abs(racer.speed || 0) / 48);
-    const gearRpm = computeGearModulatedRpm(spdRatio);
-    const boostPitch = (racer.boostTimer > 0 || racer.starTimer > 0) ? 1.12 : 1.0;
-    const airBonus = (racer.airY || 0) > 0.25 ? 1.04 : 1.0;
+    // Twenty times a second is plenty, and saves the phone hundreds of small jobs
+    const dt = now - engine.at;
+    if (dt < 0.045 && dt >= 0) return;
+    engine.at = now;
+    engine.on = true;
+    tuneEngine(racer);
 
-    // Gentle purring pitch window: 52Hz - 125Hz (boost slightly above stays deeply lowpassed & warm)
-    const subFreq = Math.min(125, Math.max(52, (52 + gearRpm * 52) * boostPitch * airBonus));
-    const triFreq = Math.min(138, Math.max(56, (56 + gearRpm * 62) * boostPitch * airBonus));
-    const cutoff = Math.min(380, Math.max(170, 170 + gearRpm * 165 + (boostPitch > 1 ? 38 : 0)));
-    const targetVol = 0.032 + Math.min(1.0, spdRatio) * 0.023; // 0.032 - 0.055 cozy ceiling
+    // Heavy landings
+    const air = Math.max(racer.airY || 0, 0);
+    if (air < 0.05 && engine.air > 0.9 && !racer.falling) effects.playLand(clamp01(engine.air / 5));
+    engine.air = air < 0.05 ? 0 : Math.max(engine.air, air);
 
-    engineSubOsc.frequency.setTargetAtTime(subFreq, now, 0.06);
-    engineTriOsc.frequency.setTargetAtTime(triFreq, now, 0.06);
-    engineOvertoneOsc.frequency.setTargetAtTime(triFreq * 1.996, now, 0.06);
-    engineFilter.frequency.setTargetAtTime(cutoff, now, 0.07);
-    engineGain.gain.setTargetAtTime(targetVol, now, 0.07);
+    const speed = Math.min(1.4, Math.abs(racer.speed || 0) / 48);
+    const boosting = racer.boostTimer > 0 || racer.starTimer > 0 || racer.sleighTimer > 0;
+    // Three gears: it climbs, drops and climbs again
+    const gear = speed > 0.72 ? 2 : speed > 0.36 ? 1 : 0;
+    if (gear > engine.gear) engine.shiftAt = now;
+    engine.gear = gear;
+    const shifting = now - engine.shiftAt < 0.12;
+    let rpm = gear === 0 ? 0.1 + speed * 2.0 : gear === 1 ? 0.42 + (speed - 0.36) * 1.35 : 0.55 + (speed - 0.72) * 0.95;
+    if (boosting) rpm += 0.2;
+    if (air > 0.25) rpm += 0.1;
+    if (racer.drifting) rpm += 0.06;
 
-    const grounded = (racer.hopY || 0) < 0.05 && (racer.airY || 0) < 0.12;
-    if (racer.drifting && grounded && (racer.spinTimer || 0) <= 0) {
+    // Steady cruising fades into the background; anything happening brings it back
+    const busy = boosting || racer.drifting || shifting || air > 0.25 || Math.abs(rpm - engine.rpm) > 0.025;
+    engine.settled = busy ? Math.max(0, engine.settled - dt * 5) : Math.min(1, engine.settled + dt / 3);
+    engine.rpm = rpm;
+    const load = boosting ? 1 : racer.drifting ? 0.45 : 0.3 * (1 - engine.settled);
+    const volume = (0.085 + Math.min(1, speed) * 0.035 + (boosting ? 0.035 : 0)) * (1 - engine.settled * 0.42) * (shifting ? 0.45 : 1);
+    setEngine(rpm, load, volume, now);
+
+    const grounded = (racer.hopY || 0) < 0.05 && air < 0.12;
+    const tyres = racer.drifting && grounded && !(racer.spinTimer > 0);
+    if (tyres) {
       const tier = Math.min(3, Math.max(0, racer.driftTier || 0));
-      const freq = 640 + tier * 95;
-      const driftVol = 0.025 + Math.min(1, tier / 3) * 0.015; // 0.025 - 0.040 ultra-soft glide
-      driftFilter.frequency.setTargetAtTime(freq, now, 0.06);
-      driftGain.gain.setTargetAtTime(driftVol, now, 0.06);
-    } else {
-      driftGain.gain.setTargetAtTime(0.0001, now, 0.06);
+      engine.tyres.frequency.setTargetAtTime(820 + tier * 210, now, 0.08);
+      engine.tyreLevel.gain.setTargetAtTime(0.16 + tier * 0.03, now, 0.05);
+    } else engine.tyreLevel.gain.setTargetAtTime(racer.offRoad && grounded && speed > 0.1 ? 0.1 : 0.0001, now, 0.06);
+    const rush = Math.max(0, speed - 0.55);
+    engine.wind.frequency.setTargetAtTime(480 + rush * 900 + (boosting ? 500 : 0), now, 0.12);
+    engine.windLevel.gain.setTargetAtTime(0.0001 + rush * 0.07 + (boosting ? 0.07 : 0), now, 0.12);
+
+    updateRival(racer, racers, dt, now);
+  }
+
+  /** The nearest other kart, swelling as it closes in and dropping in pitch as it goes by. */
+  function updateRival(racer, racers, dt, now) {
+    let gap = 22;
+    let rival = null;
+    if (racers && racer.worldPos) {
+      for (const r of racers) {
+        if (r === racer || !r.worldPos) continue;
+        const d = r.worldPos.distanceTo(racer.worldPos);
+        if (d < gap) {
+          gap = d;
+          rival = r;
+        }
+      }
     }
+    if (!rival) {
+      engine.rivalLevel.gain.setTargetAtTime(0.0001, now, 0.15);
+      engine.rivalGap = 99;
+      return;
+    }
+    const closing = engine.rivalGap < 90 && dt > 0 ? Math.max(-20, Math.min(20, (engine.rivalGap - gap) / dt)) : 0;
+    engine.rivalGap = gap;
+    const near = 1 - gap / 22;
+    engine.rival.frequency.setTargetAtTime((84 + Math.min(1.2, Math.abs(rival.speed || 0) / 48) * 40) * (1 + closing * 0.008), now, 0.08);
+    engine.rivalLevel.gain.setTargetAtTime(0.0001 + near * near * 0.07, now, 0.1);
+    engine.pan?.pan.setTargetAtTime(Math.max(-0.7, Math.min(0.7, ((rival.lat || 0) - (racer.lat || 0)) / 9)), now, 0.1);
   }
 
   // -------------------------------------------------------------------------
-  // Warm Click-Free Synthesis Primitives (Zero Sawtooth Buzz / Zero Screech)
+  // Building blocks: a tone, a bell and a puff of noise. None of them can click.
   // -------------------------------------------------------------------------
-  function connectWithSend(node, dest, sendAmount = 0) {
-    node.connect(dest);
-    if (sendAmount > 0 && fxSend) {
-      const sendGain = ctx.createGain();
-      sendGain.gain.value = sendAmount;
-      node.connect(sendGain);
-      sendGain.connect(fxSend);
+  /** Hand out one of a fixed number of voices, or none if the phone has enough on already. */
+  function takeVoice(from, until) {
+    const now = ctx.currentTime;
+    for (let i = 0; i < MAX_VOICES; i++) {
+      if (voiceEnds[i] <= now) {
+        voiceEnds[i] = until;
+        return true;
+      }
     }
+    return false;
+  }
+
+  /** Echo sends are shared between notes, in steps of a tenth. */
+  function connectWithSend(node, dest, amount = 0) {
+    node.connect(dest);
+    const step = Math.min(4, Math.round(amount * 10));
+    if (!step) return;
+    const music = dest === musicGain;
+    const key = music ? step + 10 : step;
+    if (!sends.has(key)) sends.set(key, gain((step / 10) * (music ? MUSIC_LEVEL : 1), music ? musicEcho : echoIn));
+    node.connect(sends.get(key));
+  }
+
+  function envelope(g, peak, from, attack, dur) {
+    g.gain.setValueAtTime(0.0001, from);
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, peak), from + attack);
+    g.gain.exponentialRampToValueAtTime(0.0004, from + dur);
   }
 
   function playSoftTone(freqStart, freqEnd, duration, type = 'sine', vol = 0.16, delay = 0, opts = {}) {
-    if (!ensureInit() || muted) return;
-    const {
-      attack = 0.006,
-      lowpass = null,
-      q = 0.7,
-      send = 0,
-      dest = sfxGain,
-      startTime = null,
-    } = opts;
-
-    const now = startTime !== null ? startTime : ctx.currentTime + delay;
+    if (!awake()) return;
+    const { attack = 0.006, lowpass = null, q = 0.7, send = 0, dest = sfxGain, startTime = null } = opts;
+    const from = startTime !== null ? startTime : ctx.currentTime + delay;
     const dur = Math.max(0.02, duration);
-    const atk = Math.min(dur * 0.45, Math.max(0.003, attack));
+    if (!takeVoice(from, from + dur)) return;
     const f0 = Math.max(22, freqStart);
     const f1 = Math.max(22, freqEnd);
 
-    const osc = ctx.createOscillator();
     const g = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(f0, now);
+    const osc = oscillator(type, f0, lowpass ? filter('lowpass', lowpass, q, g) : g);
     if (f1 !== f0) {
-      osc.frequency.exponentialRampToValueAtTime(f1, now + dur);
+      osc.frequency.setValueAtTime(f0, from);
+      osc.frequency.exponentialRampToValueAtTime(f1, from + dur);
     }
-
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, vol), now + atk);
-    g.gain.exponentialRampToValueAtTime(0.0004, now + dur);
-
-    if (lowpass) {
-      const flt = ctx.createBiquadFilter();
-      flt.type = 'lowpass';
-      flt.frequency.setValueAtTime(lowpass, now);
-      flt.Q.value = q;
-      osc.connect(flt);
-      flt.connect(g);
-    } else {
-      osc.connect(g);
-    }
-
+    envelope(g, vol * (dest === sfxGain ? level : 1), from, Math.min(dur * 0.45, Math.max(0.003, attack)), dur);
     connectWithSend(g, dest, send);
-    osc.start(now);
-    osc.stop(now + dur + 0.03);
+    osc.start(from);
+    osc.stop(from + dur + 0.03);
   }
 
-  /**
-   * Warm Rhodes / Marimba voice: pure sine fundamental + gentle 2nd harmonic (0.18)
-   * + optional whisper 3rd harmonic transient for acoustic wooden/tine clarity.
-   */
+  /** Rhodes, marimba or bell, depending on the overtones and how long it rings. */
   function playRhodes(freq, startTime, duration, vol = 0.14, dest = musicGain, opts = {}) {
     if (!freq || freq <= 0) return;
-    const {
-      attack = 0.012,
-      send = 0.16,
-      h2Ratio = 0.18,
-      h3Ratio = 0.04,
-      pitchEnd = null,
-    } = opts;
-
-    const dur = Math.max(0.04, duration);
-    const atk = Math.min(dur * 0.4, Math.max(0.003, attack));
-
-    // Fundamental sine
-    const osc1 = ctx.createOscillator();
-    const g1 = ctx.createGain();
-    osc1.type = 'sine';
-    osc1.frequency.setValueAtTime(freq, startTime);
-    if (pitchEnd && pitchEnd !== freq) {
-      osc1.frequency.exponentialRampToValueAtTime(Math.max(22, pitchEnd), startTime + dur);
-    }
-    g1.gain.setValueAtTime(0.0001, startTime);
-    g1.gain.linearRampToValueAtTime(vol, startTime + atk);
-    g1.gain.exponentialRampToValueAtTime(0.0004, startTime + dur);
-    osc1.connect(g1);
-    connectWithSend(g1, dest, send);
-    osc1.start(startTime);
-    osc1.stop(startTime + dur + 0.03);
-
-    // Subtle warm 2nd harmonic
-    if (h2Ratio > 0 && freq * 2 < 7500) {
-      const osc2 = ctx.createOscillator();
-      const g2 = ctx.createGain();
-      const dur2 = dur * 0.72;
-      osc2.type = 'sine';
-      osc2.frequency.setValueAtTime(freq * 2, startTime);
-      if (pitchEnd && pitchEnd !== freq) {
-        osc2.frequency.exponentialRampToValueAtTime(Math.max(40, pitchEnd * 2), startTime + dur2);
-      }
-      g2.gain.setValueAtTime(0.0001, startTime);
-      g2.gain.linearRampToValueAtTime(vol * h2Ratio, startTime + atk);
-      g2.gain.exponentialRampToValueAtTime(0.0004, startTime + dur2);
-      osc2.connect(g2);
-      connectWithSend(g2, dest, send * 0.75);
-      osc2.start(startTime);
-      osc2.stop(startTime + dur2 + 0.03);
-    }
-
-    // Whisper 3rd harmonic attack articulation (decays quickly so it never rings harsh)
-    if (h3Ratio > 0 && freq * 3 < 7200) {
-      const osc3 = ctx.createOscillator();
-      const g3 = ctx.createGain();
-      const dur3 = Math.min(dur * 0.45, 0.068);
-      osc3.type = 'sine';
-      osc3.frequency.setValueAtTime(freq * 3, startTime);
-      g3.gain.setValueAtTime(0.0001, startTime);
-      g3.gain.linearRampToValueAtTime(vol * h3Ratio, startTime + Math.min(atk, 0.008));
-      g3.gain.exponentialRampToValueAtTime(0.0004, startTime + dur3);
-      osc3.connect(g3);
-      g3.connect(dest);
-      osc3.start(startTime);
-      osc3.stop(startTime + dur3 + 0.02);
-    }
+    const { attack = 0.012, send = 0.16, h2Ratio = 0.18, h3Ratio = 0.04, pitchEnd = null } = opts;
+    playSoftTone(freq, pitchEnd || freq, duration, wave(1, freq < 3700 ? h2Ratio : 0, freq < 2400 ? h3Ratio : 0), vol, 0, { attack, send, dest, startTime });
   }
 
-  /**
-   * Pure harmonic additive bell / celesta chime (strictly integer harmonics — ZERO metallic screech!).
-   */
+  /** Notes in the effects are written in C; this moves them into the key the music is in. */
+  let key = 1;
+
   function playWarmBell(freq, duration = 0.28, vol = 0.14, delay = 0, opts = {}) {
-    if (!ensureInit() || muted) return;
-    const {
-      attack = 0.004,
-      send = 0.24,
-      octaveAmt = 0.26,
-      fifthAmt = 0.0,
-      pitchEnd = null,
-      dest = sfxGain,
-    } = opts;
-    const now = ctx.currentTime + delay;
-    playRhodes(freq, now, duration, vol, dest, {
-      attack,
-      send,
-      h2Ratio: octaveAmt,
-      h3Ratio: 0.06,
-      pitchEnd,
-    });
-    if (fifthAmt > 0 && freq * 1.5 < 7500) {
-      playSoftTone(freq * 1.5, pitchEnd ? pitchEnd * 1.5 : freq * 1.5, duration * 0.65, 'sine', vol * fifthAmt, delay, {
-        attack: attack + 0.002,
-        send: send * 0.8,
-        dest,
-      });
-    }
+    if (!awake()) return;
+    const { attack = 0.004, send = 0.24, octaveAmt = 0.26, fifthAmt = 0.0, pitchEnd = null, dest = sfxGain } = opts;
+    const f = freq * key;
+    const end = pitchEnd ? pitchEnd * key : null;
+    playRhodes(f, ctx.currentTime + delay, duration, vol, dest, { attack, send, h2Ratio: octaveAmt, h3Ratio: 0.06, pitchEnd: end });
+    if (fifthAmt > 0) playSoftTone(f * 1.5, (end || f) * 1.5, duration * 0.65, 'sine', vol * fifthAmt, delay, { attack, send: send * 0.8, dest });
   }
 
-  /**
-   * Soft click-free filtered noise burst (defaults to warm pink noise!).
-   */
+  /** Filtered noise with a soft edge: whooshes, puffs, splats. */
   function playWarmNoise(duration, filterFreq, vol = 0.12, filterType = 'bandpass', delay = 0, opts = {}) {
-    if (!ensureInit() || muted) return;
-    const {
-      freqEndMult = 1.5,
-      q = 1.0,
-      attack = 0.008,
-      usePink = true,
-      dest = sfxGain,
-      startTime = null,
-    } = opts;
-    const buf = usePink ? pinkNoiseBuffer : whiteNoiseBuffer;
-    if (!buf) return;
-
-    const now = startTime !== null ? startTime : ctx.currentTime + delay;
+    if (!awake()) return;
+    const { freqEndMult = 1.5, q = 1.0, attack = 0.008, usePink = true, dest = sfxGain, startTime = null } = opts;
+    const from = startTime !== null ? startTime : ctx.currentTime + delay;
     const dur = Math.max(0.02, duration);
-    const atk = Math.min(dur * 0.45, Math.max(0.003, attack));
-
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-
-    const flt = ctx.createBiquadFilter();
-    flt.type = filterType;
-    flt.Q.value = q;
-    const f0 = Math.max(50, filterFreq);
-    const f1 = Math.max(50, Math.min(9500, filterFreq * freqEndMult));
-    flt.frequency.setValueAtTime(f0, now);
-    if (f1 !== f0) {
-      flt.frequency.exponentialRampToValueAtTime(f1, now + dur);
-    }
+    if (!takeVoice(from, from + dur)) return;
 
     const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, vol), now + atk);
-    g.gain.exponentialRampToValueAtTime(0.0004, now + dur);
-
+    const f0 = Math.max(50, filterFreq);
+    const flt = filter(filterType, f0, q, g);
+    flt.frequency.setValueAtTime(f0, from);
+    flt.frequency.exponentialRampToValueAtTime(Math.max(50, Math.min(9500, filterFreq * freqEndMult)), from + dur);
+    const src = ctx.createBufferSource();
+    src.buffer = usePink ? pinkNoiseBuffer : whiteNoiseBuffer;
     src.connect(flt);
-    flt.connect(g);
+    envelope(g, vol * level, from, Math.min(dur * 0.45, Math.max(0.003, attack)), dur);
     g.connect(dest);
-    src.start(now, Math.random() * 0.4);
-    src.stop(now + dur + 0.03);
+    src.start(from, Math.random() * 0.4);
+    src.stop(from + dur + 0.03);
   }
+
+  /** One of the drum samples. */
+  function playDrum(name, time, vol, dest = musicGain, rate = 1) {
+    if (!drums?.[name] || !takeVoice(time, time + 0.2)) return;
+    const src = ctx.createBufferSource();
+    src.buffer = drums[name];
+    src.playbackRate.value = rate;
+    src.connect(gain(vol * (dest === sfxGain ? level : 1), dest));
+    src.start(time);
+  }
+
+  /** The low thump under a big moment: deep on headphones, and still a thump on a phone. */
+  function playThump(from, to, duration, vol, delay = 0) {
+    playSoftTone(from, to, duration, wave(0.8, 0.6, 0.5, 0.36, 0.26, 0.16), vol, delay, { attack: 0.004 });
+    playSoftTone(from * 5.5, to * 4.5, duration * 0.7, 'triangle', vol * 1.1, delay, { attack: 0.003 });
+  }
+
 
   /**
    * Tactile woody pop (marimba / cork / hop transient).
@@ -618,50 +725,39 @@ export function createAudioEngine() {
   // Clean, Tactile, Warm Nintendo-Arcade Sound Effects
   // -------------------------------------------------------------------------
   function playHop() {
-    playSoftTone(185, 325, 0.11, 'sine', 0.19, 0, { attack: 0.004 });
-    playSoftTone(370, 520, 0.075, 'triangle', 0.055, 0.01, { attack: 0.004, lowpass: 1400 });
+    playSoftTone(210, 390, 0.11, wave(1, 0.6, 0.3, 0.15), 0.2, 0, { attack: 0.004 });
+    playSoftTone(420, 760, 0.1, 'triangle', 0.3, 0.008, { attack: 0.004, lowpass: 2200 });
   }
 
+  /** All four wheels back on the road. `weight` 0 to 1 is how far it fell. */
+  function playLand(weight = 0.5) {
+    playThump(150, 58, 0.16 + weight * 0.1, 0.16 + weight * 0.16);
+    playWarmNoise(0.12 + weight * 0.14, 1300, 0.2 + weight * 0.3, 'bandpass', 0, { freqEndMult: 0.4, q: 0.7, attack: 0.003 });
+    if (weight > 0.45) for (let i = 0; i < 3; i++) playDrum('tock', ctx.currentTime + 0.05 + i * 0.045, 0.16 * weight, sfxGain, 1.2 - i * 0.18); // loose bits
+  }
+
+  /** Each stage of a drift lands higher and richer than the last, so you can drive by ear. */
   function playDriftTier(tier = 1) {
     const t = Math.min(2, Math.max(0, (tier || 1) - 1));
-    const notes = [523.25, 659.25, 880.0]; // C5 -> E5 -> A5
-    const f = notes[t];
-    playWarmBell(f, 0.22, 0.14, 0, { pitchEnd: f * 1.03, octaveAmt: 0.24, send: 0.26 });
-    playWarmBell(f * 1.25, 0.20, 0.09, 0.038, { octaveAmt: 0.18, send: 0.28 });
-    if (t === 2) {
-      playWarmBell(f * 1.5, 0.26, 0.085, 0.072, { octaveAmt: 0.16, send: 0.30 });
-    }
+    const f = [523.25, 783.99, 1046.5][t]; // C5, G5, C6
+    playWarmBell(f, 0.2, 0.16, 0, { octaveAmt: 0.4, send: 0.2 });
+    if (t > 0) playWarmBell(f * 1.25, 0.22, 0.12, 0.045, { octaveAmt: 0.25, send: 0.2 });
+    if (t > 1) playWarmBell(f * 1.5, 0.34, 0.12, 0.09, { octaveAmt: 0.2, send: 0.3 });
+    playWarmNoise(0.1 + t * 0.05, 2400 + t * 700, 0.1 + t * 0.03, 'bandpass', 0, { freqEndMult: 1.5, q: 1.4, attack: 0.003 });
   }
 
-  /**
-   * Warm punchy sub-bass thump + silky pink-noise turbo swoosh + uplifting major chord bloom!
-   */
+  /** A kick in the back, a whoosh, and a chord that gets bigger with the size of the boost. */
   function playBoost(tier = 1) {
     const t = Math.max(1, Math.min(3, tier || 1));
-    const pitch = 1 + (t - 1) * 0.14;
-    // Punchy warm sub thump
-    playSoftTone(108 + t * 6, 42, 0.24 + t * 0.03, 'sine', 0.24 + t * 0.025, 0, { attack: 0.005 });
-    // Silky aerodynamic turbo whoosh (pink noise)
-    playWarmNoise(0.34 + t * 0.05, 420 * pitch, 0.15, 'bandpass', 0, {
-      freqEndMult: 3.1,
-      q: 1.15,
-      attack: 0.018,
-    });
-    // Smooth warm sweeping triangle fifth (NO raw sawtooth!)
-    playSoftTone(220 * pitch, 440 * pitch, 0.28, 'triangle', 0.10, 0, {
-      attack: 0.012,
-      lowpass: 1450,
-      send: 0.15,
-    });
-    playSoftTone(330 * pitch, 659.25 * pitch, 0.30, 'sine', 0.11, 0.02, {
-      attack: 0.015,
-      send: 0.2,
-    });
-    if (t >= 2) {
-      const root = t === 3 ? 659.25 : 523.25;
-      playWarmBell(root, 0.24, 0.09, 0.045, { send: 0.28 });
-      playWarmBell(root * 1.25, 0.26, 0.08, 0.085, { send: 0.28 });
-    }
+    playThump(120 + t * 8, 44, 0.2 + t * 0.05, 0.15 + t * 0.05);
+    playWarmNoise(0.36 + t * 0.1, 560, 0.34 + t * 0.04, 'bandpass', 0, { freqEndMult: 3 + t, q: 0.9, attack: 0.012 });
+    // A fifth that tears upwards
+    const root = [261.63, 329.63, 392][t - 1] * key;
+    playSoftTone(root, root * 2, 0.24 + t * 0.05, 'sawtooth', 0.05 + t * 0.012, 0, { attack: 0.012, lowpass: 2100, send: 0.1 });
+    playSoftTone(root * 1.5, root * 3, 0.26 + t * 0.05, 'triangle', 0.1, 0.02, { attack: 0.015, send: 0.2 });
+    const chord = [[], [1046.5, 1318.51], [1046.5, 1318.51, 1567.98, 2093]][t - 1];
+    chord.forEach((f, i) => playWarmBell(f, 0.3 + i * 0.03, 0.1, 0.05 + i * 0.04, { octaveAmt: 0.2, send: 0.3 }));
+    duck(0.75 - t * 0.12, 0.12 + t * 0.08, 0.5);
   }
 
   /**
@@ -669,11 +765,11 @@ export function createAudioEngine() {
    */
   function playCocoaBoost() {
     // Warm thick sub-bass thump
-    playSoftTone(114, 40, 0.30, 'sine', 0.30, 0, { attack: 0.005 });
-    playSoftTone(170, 62, 0.20, 'triangle', 0.12, 0, { attack: 0.006, lowpass: 650 });
+    playThump(126, 44, 0.32, 0.26);
+    duck(0.5, 0.3, 0.5);
 
     // Velvety rising steam whoosh
-    playWarmNoise(0.44, 340, 0.17, 'bandpass', 0, {
+    playWarmNoise(0.44, 340, 0.26, 'bandpass', 0, {
       freqEndMult: 4.0,
       q: 1.2,
       attack: 0.016,
@@ -684,10 +780,10 @@ export function createAudioEngine() {
       attack: 0.025,
     });
 
-    // Warm uplifting D-major harmonic sweep & bell sparkle
-    playSoftTone(220, 440, 0.30, 'triangle', 0.095, 0, { attack: 0.012, lowpass: 1300 });
-    playSoftTone(293.66, 587.33, 0.34, 'sine', 0.11, 0.015, { attack: 0.014, send: 0.18 });
-    [587.33, 739.99, 880.0, 1174.66].forEach((f, i) => {
+    // Warm uplifting C-major harmonic sweep & bell sparkle
+    playSoftTone(196 * key, 392 * key, 0.30, 'triangle', 0.095, 0, { attack: 0.012, lowpass: 1300 });
+    playSoftTone(261.63 * key, 523.25 * key, 0.34, 'sine', 0.11, 0.015, { attack: 0.014, send: 0.18 });
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
       playWarmBell(f, 0.28, 0.085 - i * 0.008, 0.035 + i * 0.032, { octaveAmt: 0.20, send: 0.28 });
     });
   }
@@ -696,11 +792,11 @@ export function createAudioEngine() {
    * Iconic joyful rubbery Nintendo BOING! (150Hz -> 440Hz -> 310Hz smooth warm resonant sine + spring wobble!)
    */
   function playMushroomBounce() {
-    if (!ensureInit() || muted) return;
+    if (!awake()) return;
     const now = ctx.currentTime;
 
     // Tiny cushioned cap thump on impact
-    playSoftTone(140, 68, 0.085, 'sine', 0.18, 0, { attack: 0.004 });
+    playThump(140, 68, 0.1, 0.14);
 
     // Primary rubbery boing pitch curve: 150 -> 440 -> 310 with playful settling spring wobble
     const osc = ctx.createOscillator();
@@ -725,16 +821,16 @@ export function createAudioEngine() {
     body.frequency.exponentialRampToValueAtTime(355, now + 0.235);
     body.frequency.exponentialRampToValueAtTime(295, now + 0.305);
     body.frequency.exponentialRampToValueAtTime(310, now + 0.38);
-    bodyG.gain.value = 0.28;
+    bodyG.gain.value = 0.7;
 
     flt.type = 'lowpass';
     flt.frequency.setValueAtTime(720, now);
-    flt.frequency.exponentialRampToValueAtTime(1650, now + 0.085);
+    flt.frequency.exponentialRampToValueAtTime(2600, now + 0.085);
     flt.frequency.exponentialRampToValueAtTime(980, now + 0.38);
     flt.Q.value = 2.1; // Warm playful resonant bounce!
 
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.26, now + 0.01);
+    g.gain.linearRampToValueAtTime(0.3 * level, now + 0.01);
     g.gain.exponentialRampToValueAtTime(0.0006, now + 0.41);
 
     osc.connect(flt);
@@ -756,7 +852,7 @@ export function createAudioEngine() {
    * Classic comical descending cartoon fall whistle (820Hz -> 180Hz smooth sine slide)!
    */
   function playAbyssFall() {
-    if (!ensureInit() || muted) return;
+    if (!awake()) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const vib = ctx.createOscillator();
@@ -775,8 +871,8 @@ export function createAudioEngine() {
     vibG.gain.exponentialRampToValueAtTime(4, now + 0.82);
 
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.18, now + 0.025);
-    g.gain.setValueAtTime(0.17, now + 0.45);
+    g.gain.linearRampToValueAtTime(0.18 * level, now + 0.025);
+    g.gain.setValueAtTime(0.17 * level, now + 0.45);
     g.gain.exponentialRampToValueAtTime(0.0005, now + 0.86);
 
     vib.connect(vibG);
@@ -801,8 +897,8 @@ export function createAudioEngine() {
    * Cheerful gentle 3-note chime as the Elf Rescue Drone sets you back onto the road!
    */
   function playLakituRescue() {
-    // Gentle ascending G major triad chime (warm celesta/harp)
-    const notes = [587.33, 739.99, 880.0]; // D5 -> F#5 -> A5 (cheerful uplifting)
+    // Gentle ascending major triad chime (warm celesta/harp)
+    const notes = [523.25, 659.25, 783.99];
     notes.forEach((f, i) => {
       playWarmBell(f, 0.34, 0.12, i * 0.085, {
         attack: 0.008,
@@ -819,7 +915,8 @@ export function createAudioEngine() {
    */
   function playBoostRing() {
     // Soft uplifting air bloom + warm sub kick
-    playSoftTone(110, 48, 0.22, 'sine', 0.18, 0, { attack: 0.006 });
+    playThump(120, 48, 0.24, 0.16);
+    duck(0.55, 0.3, 0.5);
     playWarmNoise(0.36, 620, 0.10, 'bandpass', 0, {
       freqEndMult: 2.8,
       q: 1.0,
@@ -838,14 +935,15 @@ export function createAudioEngine() {
 
   function playRocketStart(quality = 'good') {
     if (quality === 'perfect') {
-      playSoftTone(124, 42, 0.28, 'sine', 0.28, 0, { attack: 0.005 });
+      playThump(140, 44, 0.34, 0.26);
+      duck(0.4, 0.5, 0.6);
       playWarmNoise(0.46, 540, 0.18, 'bandpass', 0, {
         freqEndMult: 3.1,
         q: 1.15,
         attack: 0.015,
       });
       playSoftTone(261.63, 523.25, 0.34, 'triangle', 0.10, 0, { attack: 0.012, lowpass: 1450 });
-      const chord = [523.25, 659.25, 783.99, 987.77, 1174.66, 1567.98];
+      const chord = [523.25, 659.25, 783.99, 987.77, 1318.51, 1567.98];
       chord.forEach((n, i) => {
         playWarmBell(n, 0.32, 0.115 - i * 0.008, 0.03 + i * 0.04, {
           octaveAmt: 0.20,
@@ -854,13 +952,13 @@ export function createAudioEngine() {
       });
     } else if (quality === 'stall') {
       // Gentle comical muted sputter (no harsh square/sawtooth!)
-      playSoftTone(165, 84, 0.11, 'triangle', 0.16, 0, { attack: 0.005, lowpass: 420 });
-      playWarmNoise(0.085, 340, 0.12, 'lowpass', 0.03, { freqEndMult: 0.55, q: 0.9 });
-      playSoftTone(140, 68, 0.12, 'triangle', 0.14, 0.12, { attack: 0.005, lowpass: 380 });
-      playWarmNoise(0.11, 290, 0.13, 'lowpass', 0.17, { freqEndMult: 0.5, q: 0.9 });
-      playSoftTone(116, 52, 0.24, 'triangle', 0.14, 0.24, { attack: 0.006, lowpass: 320 });
+      playSoftTone(165, 84, 0.11, 'sawtooth', 0.16, 0, { attack: 0.005, lowpass: 1500 });
+      playWarmNoise(0.085, 1100, 0.2, 'bandpass', 0.03, { freqEndMult: 0.55, q: 0.9 });
+      playSoftTone(140, 68, 0.12, 'sawtooth', 0.14, 0.12, { attack: 0.005, lowpass: 1300 });
+      playWarmNoise(0.11, 900, 0.2, 'bandpass', 0.17, { freqEndMult: 0.5, q: 0.9 });
+      playSoftTone(116, 52, 0.24, 'sawtooth', 0.14, 0.24, { attack: 0.006, lowpass: 1100 });
     } else {
-      playSoftTone(112, 44, 0.22, 'sine', 0.22, 0, { attack: 0.005 });
+      playThump(124, 46, 0.24, 0.2);
       playWarmNoise(0.32, 560, 0.14, 'bandpass', 0, { freqEndMult: 2.5, q: 1.1 });
       playWarmBell(523.25, 0.20, 0.12, 0.02, { send: 0.2 });
       playWarmBell(659.25, 0.22, 0.12, 0.06, { send: 0.24 });
@@ -869,7 +967,7 @@ export function createAudioEngine() {
   }
 
   function playTrick() {
-    const gliss = [587.33, 739.99, 880.0, 1174.66, 1318.51, 1479.98];
+    const gliss = [523.25, 659.25, 783.99, 1046.5, 1174.66, 1318.51];
     gliss.forEach((n, i) => {
       playWarmBell(n, 0.19, 0.115 - i * 0.008, i * 0.032, {
         pitchEnd: n * 1.02,
@@ -880,13 +978,12 @@ export function createAudioEngine() {
     playWarmNoise(0.16, 2600, 0.04, 'bandpass', 0.02, { freqEndMult: 1.7, q: 0.9 });
   }
 
+  const COIN_NOTES = [783.99, 880, 1046.5, 1174.66, 1318.51]; // up the scale as the purse fills
   function playCoin(coinCount = 1) {
-    // Classic warm B5 -> E6 arcade coin ping without harsh square wave!
-    const stepPitch = 1 + Math.min(10, Math.max(0, (coinCount || 1) - 1)) * 0.020;
-    const n1 = 987.77 * stepPitch;
-    const n2 = 1318.51 * stepPitch;
-    playWarmBell(n1, 0.11, 0.14, 0, { attack: 0.003, octaveAmt: 0.22, send: 0.18 });
-    playWarmBell(n2, 0.30, 0.15, 0.066, { attack: 0.003, octaveAmt: 0.24, send: 0.26 });
+    const n = Math.min(9, Math.max(0, (coinCount || 1) - 1));
+    const f = COIN_NOTES[n % 5] * (n > 4 ? 2 : 1);
+    playWarmBell(f, 0.1, 0.13, 0, { attack: 0.003, octaveAmt: 0.3, send: 0.2 });
+    playWarmBell(f * 4 / 3, 0.28, 0.15, 0.06, { attack: 0.003, octaveAmt: 0.3, send: 0.3 });
   }
 
   function playSlipstream() {
@@ -928,7 +1025,7 @@ export function createAudioEngine() {
     lastRouletteTickMs = nowMs;
 
     const baseFreq = 523.25 * Math.pow(2, p * 0.92); // C5 -> ~B5
-    if (ensureInit() && !muted) {
+    if (awake()) {
       playRhodes(baseFreq, ctx.currentTime, 0.075, 0.125, sfxGain, {
         attack: 0.002,
         send: 0.14,
@@ -962,13 +1059,13 @@ export function createAudioEngine() {
 
   function playSnowballThrow() {
     playWoodPop(195, 0.12, 0.20, 0);
-    playWarmNoise(0.18, 1450, 0.10, 'bandpass', 0, { freqEndMult: 1.9, q: 1.2, attack: 0.006 });
-    playSoftTone(1120, 480, 0.18, 'sine', 0.105, 0.01, { attack: 0.005, send: 0.18 });
+    playWarmNoise(0.24, 1450, 0.42, 'bandpass', 0, { freqEndMult: 1.9, q: 1.2, attack: 0.006 });
+    playSoftTone(1120, 480, 0.2, 'sine', 0.22, 0.01, { attack: 0.005, send: 0.18 });
   }
 
   function playBaubleDrop() {
     playWoodPop(420, 0.07, 0.16, 0);
-    if (ensureInit() && !muted) {
+    if (awake()) {
       const now = ctx.currentTime + 0.04;
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
@@ -979,7 +1076,7 @@ export function createAudioEngine() {
       osc.frequency.exponentialRampToValueAtTime(365, now + 0.175);
       osc.frequency.exponentialRampToValueAtTime(320, now + 0.23);
       g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(0.19, now + 0.008);
+      g.gain.linearRampToValueAtTime(0.19 * level, now + 0.008);
       g.gain.exponentialRampToValueAtTime(0.0005, now + 0.25);
       osc.connect(g);
       connectWithSend(g, sfxGain, 0.18);
@@ -1006,15 +1103,15 @@ export function createAudioEngine() {
 
   function playBlueShellWarning() {
     // Urgent yet warm, comfortable two-tone bell chirp (no harsh square wave!)
-    playWarmBell(880.0, 0.10, 0.11, 0, { octaveAmt: 0.18, send: 0.14 });
-    playWarmBell(1174.66, 0.11, 0.115, 0.095, { octaveAmt: 0.18, send: 0.16 });
+    playWarmBell(783.99, 0.10, 0.14, 0, { octaveAmt: 0.18, send: 0.14 });
+    playWarmBell(1046.5, 0.11, 0.15, 0.095, { octaveAmt: 0.18, send: 0.16 });
   }
 
   function playBlueShellImpact() {
-    // Big warm cinematic sub-bass boom + rolling pink frost blast + crystal harp cascade
-    playSoftTone(118, 28, 0.66, 'sine', 0.34, 0, { attack: 0.006 });
-    playSoftTone(155, 38, 0.50, 'triangle', 0.18, 0, { attack: 0.008, lowpass: 520 });
-    playWarmNoise(0.68, 480, 0.22, 'lowpass', 0, { freqEndMult: 0.30, q: 0.9, attack: 0.01 });
+    // Big warm cinematic boom + rolling pink frost blast + crystal harp cascade
+    playThump(130, 32, 0.7, 0.32);
+    duck(0.2, 0.9, 1.2);
+    playWarmNoise(0.7, 1500, 0.3, 'lowpass', 0, { freqEndMult: 0.30, q: 0.9, attack: 0.01 });
     playWarmNoise(0.38, 1750, 0.10, 'bandpass', 0.04, { freqEndMult: 0.6, q: 1.1, attack: 0.02 });
 
     const cascade = [2093.0, 1975.53, 1567.98, 1318.51, 1174.66, 987.77, 783.99];
@@ -1044,12 +1141,27 @@ export function createAudioEngine() {
     lose: [[1.05, 0.95, 0.3, 0], [0.95, 0.84, 0.3, 0], [0.84, 0.6, 0.75, 3]],
   };
 
+  // The mouth filters let some voices through far louder than others; this evens them out, by
+  // measurement, so that nobody is drowned out: pick, go, hit, fire, pass, boost, fall, win, lose
+  const VOICE_TRIM = {
+    whistle: [1.37, 1.13, 0.64, 1.91, 0.98, 0.84, 1.06, 1.24, 3.74],
+    squeak: [2.87, 2.83, 2.23, 3.27, 2.39, 2.3, 2.38, 3.38, 3.36],
+    rattle: [1.97, 0.89, 0.77, 2.85, 1.46, 0.59, 1.06, 1.24, 1.57],
+    moo: [2.49, 3.23, 1.93, 3.36, 2.11, 3.05, 1.97, 1.58, 3.09],
+    honk: [0.97, 1.16, 0.77, 1.16, 0.66, 1.07, 0.76, 0.81, 2.74],
+    growl: [3.7, 3.02, 2.62, 4.34, 2.61, 3.19, 2.61, 3.72, 4.13],
+    squawk: [0.65, 0.82, 0.61, 0.79, 0.5, 0.74, 0.55, 0.66, 1.17],
+    parp: [4.92, 0.95, 2.22, 5, 3.9, 1.57, 3.64, 0.73, 5],
+  };
+  const NOISE_TRIM = { whistle: 0.94, squeak: 2.61, rattle: 1.83, moo: 2.84, honk: 5, growl: 5, squawk: 2.8, parp: 5 };
+  const MOOD_ORDER = Object.keys(MOODS);
+
   function playVoice(voice, mood = 'pick', volume = 1) {
-    if (!voice || volume < 0.05 || !ensureInit() || muted) return;
+    if (!voice || volume < 0.05 || !awake()) return;
     const now = ctx.currentTime + 0.02;
     let t = now;
     const out = ctx.createGain();
-    out.gain.value = 0.5 * volume;
+    out.gain.value = 0.5 * (VOICE_TRIM[voice.sig]?.[MOOD_ORDER.indexOf(mood)] ?? 1) * volume * level;
     out.connect(sfxGain);
     for (const [p0, p1, len, vowel] of MOODS[mood] || MOODS.pick) {
       const dur = len / voice.rate;
@@ -1086,7 +1198,7 @@ export function createAudioEngine() {
       body.type = 'lowpass';
       body.frequency.value = Math.max(500, voice.base * 2.2);
       const bodyLvl = ctx.createGain();
-      bodyLvl.gain.value = 0.22;
+      bodyLvl.gain.value = voice.base < 200 ? 0.08 : 0.2; // deep voices would be all rumble
       osc.connect(body).connect(bodyLvl).connect(env);
       env.connect(out);
       osc.start(t);
@@ -1095,12 +1207,13 @@ export function createAudioEngine() {
       wob.stop(t + dur + 0.03);
       t += dur * 0.94;
     }
+    if (volume > 0.6) duck(0.6, t - now, 0.5);
     if (mood === 'pick' || mood === 'go' || mood === 'win') playKartNoise(voice, volume * 0.8, t - ctx.currentTime);
   }
 
   function playKartNoise(voice, volume = 1, delay = 0) {
-    if (!voice || volume < 0.05 || !ensureInit() || muted) return;
-    const v = volume;
+    if (!voice || volume < 0.05 || !awake()) return;
+    const v = volume * NOISE_TRIM[voice.sig];
     const d = Math.max(0, delay);
     switch (voice.sig) {
       case 'whistle': // kettle coming to the boil
@@ -1139,18 +1252,18 @@ export function createAudioEngine() {
 
   function playSleigh() {
     // Jingling harness bells over a rising whoosh
-    playWarmNoise(0.6, 700, 0.12, 'bandpass', 0, { freqEndMult: 2.6, q: 1.0, attack: 0.03 });
-    for (let i = 0; i < 12; i++) {
-      playWarmBell(i % 2 ? 2637.0 : 2349.3, 0.12, i % 4 === 0 ? 0.075 : 0.05, i * 0.11, { octaveAmt: 0.2, send: 0.24 });
-    }
+    playWarmNoise(0.7, 700, 0.2, 'bandpass', 0, { freqEndMult: 2.6, q: 1.0, attack: 0.03 });
+    if (awake()) for (let i = 0; i < 12; i++) playDrum('jingle', ctx.currentTime + i * 0.11, i % 4 === 0 ? 0.3 : 0.18, sfxGain, i % 2 ? 1 : 0.94);
+    duck(0.5, 0.8, 0.8);
     playWarmBell(783.99, 0.3, 0.1, 0.02, { octaveAmt: 0.2, send: 0.3 });
     playWarmBell(1046.5, 0.34, 0.1, 0.16, { octaveAmt: 0.2, send: 0.3 });
   }
 
   function playBlizzard() {
-    playSoftTone(140, 34, 0.7, 'sine', 0.3, 0, { attack: 0.006 });
-    playWarmNoise(1.2, 900, 0.17, 'bandpass', 0, { freqEndMult: 0.45, q: 0.8, attack: 0.02 });
-    [2093.0, 1760.0, 1396.9, 1108.7, 880.0].forEach((n, i) => {
+    playThump(140, 34, 0.7, 0.28);
+    duck(0.3, 0.8, 1);
+    playWarmNoise(1.3, 1300, 0.34, 'bandpass', 0, { freqEndMult: 0.45, q: 0.8, attack: 0.02 });
+    [2093.0, 1864.66, 1567.98, 1244.51, 1046.5].forEach((n, i) => {
       playWarmBell(n, 0.3, 0.08, i * 0.06, { pitchEnd: n * 0.8, octaveAmt: 0.15, send: 0.34 });
     });
   }
@@ -1165,7 +1278,7 @@ export function createAudioEngine() {
 
   /** Sprouts have consequences. */
   function playParp(volume = 1) {
-    if (!ensureInit() || muted) return;
+    if (!awake()) return;
     const now = ctx.currentTime;
     const len = 0.62;
     const osc = ctx.createOscillator();
@@ -1182,11 +1295,11 @@ export function createAudioEngine() {
     flutter.frequency.linearRampToValueAtTime(19, now + len);
     flutterGain.gain.value = 24;
     lp.type = 'lowpass';
-    lp.frequency.value = 720;
+    lp.frequency.value = 1100;
     lp.Q.value = 5;
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.2 * volume, now + 0.03);
-    g.gain.setValueAtTime(0.2 * volume, now + len * 0.7);
+    g.gain.linearRampToValueAtTime(0.2 * volume * level, now + 0.03);
+    g.gain.setValueAtTime(0.2 * volume * level, now + len * 0.7);
     g.gain.exponentialRampToValueAtTime(0.0008, now + len);
     flutter.connect(flutterGain).connect(osc.frequency);
     osc.connect(lp).connect(g).connect(sfxGain);
@@ -1199,37 +1312,38 @@ export function createAudioEngine() {
   /** The noise that goes with each kind of slapstick. */
   function playGag(cause, volume = 1) {
     if (cause === 'snow') {
-      playWarmNoise(0.3, 900, 0.26 * volume, 'lowpass', 0, { freqEndMult: 0.3, q: 0.7 });
-      playSoftTone(300, 150, 0.16, 'triangle', 0.12 * volume, 0.14);
+      playWarmNoise(0.32, 1700, 0.95 * volume, 'lowpass', 0, { freqEndMult: 0.3, q: 0.7 });
+      playSoftTone(420, 200, 0.16, 'triangle', 0.3 * volume, 0.14);
     } else if (cause === 'gift') {
-      playWarmNoise(0.34, 3800, 0.12 * volume, 'highpass', 0, { freqEndMult: 1.4, q: 0.6 });
-      [523, 659, 784].forEach((f, i) => playSoftTone(f, f, 0.16, 'triangle', 0.1 * volume, 1.4 + i * 0.07));
+      playWarmNoise(0.34, 3800, 0.22 * volume, 'highpass', 0, { freqEndMult: 1.4, q: 0.6 });
+      [523.25, 659.25, 783.99].forEach((f, i) => playWarmBell(f, 0.2, 0.18 * volume, 1.4 + i * 0.07));
     } else if (cause === 'bell') {
       [660, 1320, 1985].forEach((f, i) => playSoftTone(f, f * 0.995, 1.1 - i * 0.25, 'sine', (0.17 / (i + 1)) * volume, 0));
-      playSoftTone(120, 420, 0.4, 'sine', 0.15 * volume, 0.85); // boing
+      playSoftTone(120, 460, 0.4, wave(1, 0.5, 0.3), 0.15 * volume, 0.85); // boing
     } else if (cause === 'blizzard') {
-      [2093, 2637, 3136].forEach((f, i) => playSoftTone(f, f, 0.22, 'sine', 0.07 * volume, i * 0.05));
+      [1567.98, 2093, 2637].forEach((f, i) => playSoftTone(f, f, 0.24, 'sine', 0.13 * volume, i * 0.05));
     } else if (cause === 'sprout') {
       playParp(0.8 * volume);
     } else if (cause === 'star') {
-      playSoftTone(220, 990, 0.5, 'triangle', 0.14 * volume, 0);
-      playSoftTone(140, 50, 0.2, 'sine', 0.24 * volume, 0.9);
+      playSoftTone(220, 990, 0.5, 'triangle', 0.24 * volume, 0);
+      playThump(150, 50, 0.24, 0.22 * volume, 0.9);
     }
   }
 
   /** A cheeky "got them". */
   function playGotcha() {
-    [784, 988, 1319].forEach((f, i) => playSoftTone(f, f, 0.14, 'square', 0.05, i * 0.075, { lowpass: 2600 }));
+    [783.99, 1046.5, 1318.51].forEach((f, i) => playSoftTone(f * key, f * key, 0.14, 'square', 0.07, i * 0.075, { lowpass: 2600 }));
   }
 
   function playHit() {
     // Punchy warm comedic bonk
-    playSoftTone(168, 46, 0.22, 'sine', 0.27, 0, { attack: 0.004 });
-    playSoftTone(215, 72, 0.20, 'triangle', 0.15, 0, { attack: 0.005, lowpass: 620 });
-    playWarmNoise(0.18, 520, 0.15, 'lowpass', 0, { freqEndMult: 0.45, q: 0.9 });
+    playThump(190, 48, 0.26, 0.3);
+    playSoftTone(660, 240, 0.16, 'triangle', 0.3, 0, { attack: 0.003 });
+    playWarmNoise(0.24, 1700, 0.6, 'bandpass', 0, { freqEndMult: 0.4, q: 0.6, attack: 0.002 });
+    duck(0.3, 0.45, 0.8);
 
     // Classic playful gentle downward spin whistle
-    if (ensureInit() && !muted) {
+    if (awake()) {
       const now = ctx.currentTime + 0.045;
       const osc = ctx.createOscillator();
       const lfo = ctx.createOscillator();
@@ -1246,7 +1360,7 @@ export function createAudioEngine() {
       lfoGain.gain.exponentialRampToValueAtTime(6, now + 0.42);
 
       g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(0.125, now + 0.015);
+      g.gain.linearRampToValueAtTime(0.125 * level, now + 0.015);
       g.gain.exponentialRampToValueAtTime(0.0005, now + 0.44);
 
       lfo.connect(lfoGain);
@@ -1262,42 +1376,34 @@ export function createAudioEngine() {
   }
 
   function playWallBump() {
-    playSoftTone(138, 66, 0.11, 'sine', 0.18, 0, { attack: 0.004 });
-    playWarmNoise(0.075, 360, 0.075, 'lowpass', 0, { freqEndMult: 0.6, q: 0.9 });
+    playThump(150, 70, 0.13, 0.2);
+    playWarmNoise(0.12, 1300, 0.5, 'bandpass', 0, { freqEndMult: 0.5, q: 0.8, attack: 0.002 });
   }
 
   function playCountdown(step) {
     // step: 3, 2, 1, or 0 (GO!)
     if (step > 0) {
-      playSoftTone(220, 110, 0.10, 'sine', 0.10, 0, { attack: 0.004 });
-      playWarmBell(440.0, 0.24, 0.19, 0, { octaveAmt: 0.22, send: 0.20 });
+      playWarmBell(523.25, 0.26, 0.2, 0, { octaveAmt: 0.4, send: 0.2 });
+      playWarmBell(261.63, 0.2, 0.12, 0, { octaveAmt: 0.5, send: 0 });
     } else {
-      playSoftTone(146.83, 73.42, 0.20, 'sine', 0.18, 0, { attack: 0.005 });
-      playWarmBell(587.33, 0.22, 0.17, 0, { octaveAmt: 0.22, send: 0.24 });
-      playWarmBell(880.0, 0.46, 0.20, 0.04, { octaveAmt: 0.24, send: 0.30 });
-      playWarmBell(1174.66, 0.42, 0.14, 0.065, { octaveAmt: 0.18, send: 0.32 });
-      playWarmBell(1479.98, 0.38, 0.09, 0.09, { octaveAmt: 0.12, send: 0.34 });
+      playThump(146.83, 60, 0.26, 0.2);
+      [523.25, 783.99, 1046.5, 1318.51].forEach((f, i) => playWarmBell(f, 0.6 - i * 0.05, 0.15, i * 0.012, { octaveAmt: 0.35, send: 0.3 }));
+      playSoftTone(523.25 * key, 1046.5 * key, 0.3, 'sawtooth', 0.05, 0, { attack: 0.02, lowpass: 2400, send: 0.2 });
     }
   }
 
   function playLap(finalLap = false) {
     if (finalLap) {
-      const notes = [587.33, 739.99, 880.0, 1174.66, 1046.5, 1174.66];
       // Klaxon first, then the bells: you should know about this one without looking
+      duck(0.12, 0.95, 0.5);
       [0, 0.17, 0.34].forEach((d) => {
-        playSoftTone(466, 466, 0.13, 'square', 0.07, d, { lowpass: 1900 });
-        playSoftTone(587, 587, 0.13, 'square', 0.06, d, { lowpass: 1900 });
+        playSoftTone(523.25 * key, 523.25 * key, 0.13, 'square', 0.09, d, { lowpass: 2200 });
+        playSoftTone(659.25 * key, 659.25 * key, 0.13, 'square', 0.075, d, { lowpass: 2200 });
       });
-      notes.forEach((n, i) => {
-        playWarmBell(n, i === notes.length - 1 ? 0.38 : 0.16, 0.15, 0.5 + i * 0.072, {
-          octaveAmt: 0.22,
-          send: 0.28,
-        });
-      });
+      [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98].forEach((n, i) => playWarmBell(n, i === 5 ? 0.5 : 0.16, 0.16, 0.5 + i * 0.072, { octaveAmt: 0.25, send: 0.3 }));
     } else {
-      [587.33, 739.99, 880.0].forEach((n, i) => {
-        playWarmBell(n, 0.22, 0.16, i * 0.078, { octaveAmt: 0.20, send: 0.26 });
-      });
+      duck(0.5, 0.25, 0.4);
+      [523.25, 783.99, 1046.5].forEach((n, i) => playWarmBell(n, 0.26, 0.17, i * 0.078, { octaveAmt: 0.25, send: 0.3 }));
     }
   }
 
@@ -1338,7 +1444,7 @@ export function createAudioEngine() {
   }
 
   function playLanternNote(step = 1) {
-    if (!ctx || muted) return;
+    if (!awake()) return;
     const notes = [523.25, 659.25, 783.99]; // C5 -> E5 -> G5 warm brass bell phrase
     const freq = notes[Math.max(0, Math.min(2, step - 1))];
     playWarmBell(freq, step >= 3 ? 0.48 : 0.30, 0.145, 0, { octaveAmt: 0.25, send: 0.32 });
@@ -1350,587 +1456,259 @@ export function createAudioEngine() {
 
   /** One note of the giant piano, as a kart rolls over the key. */
   function playPianoKey(freq) {
-    if (!ctx || muted) return;
+    if (!awake()) return;
     playWarmBell(freq, 0.42, 0.13, 0, { octaveAmt: 0.3, send: 0.2 });
   }
 
-  function playOvertake() {
-    playWarmBell(783.99, 0.13, 0.075, 0, { octaveAmt: 0.18, send: 0.2 });
-    playWarmBell(1174.66, 0.22, 0.08, 0.055, { octaveAmt: 0.2, send: 0.26 });
+  /** Up a place. Taking the lead gets a fanfare of its own. */
+  let placeMs = 0;
+  function playOvertake(rank = 2) {
+    if (nowMs() - placeMs < 900 && rank !== 1) return; // two karts swapping noses
+    placeMs = nowMs();
+    playWarmNoise(0.24, 900, 0.14, 'bandpass', 0, { freqEndMult: 2.4, q: 0.9, attack: 0.03 });
+    if (rank === 1) {
+      duck(0.5, 0.35, 0.5);
+      [783.99, 1046.5, 1318.51, 1567.98].forEach((f, i) => {
+        playWarmBell(f, i === 3 ? 0.5 : 0.14, 0.15, i * 0.07, { octaveAmt: 0.3, send: 0.3 });
+        playSoftTone((f / 2) * key, (f / 2) * key, i === 3 ? 0.4 : 0.12, 'sawtooth', 0.04, i * 0.07, { attack: 0.01, lowpass: 2000 });
+      });
+    } else {
+      playWarmBell(783.99, 0.12, 0.12, 0, { octaveAmt: 0.25, send: 0.2 });
+      playWarmBell(1046.5, 0.24, 0.13, 0.06, { octaveAmt: 0.25, send: 0.3 });
+    }
   }
 
-  /** Fanfare over the map's title card. */
+  /** Down a place: two glum notes, quieter than going up. */
+  function playOvertaken() {
+    if (nowMs() - placeMs < 900) return;
+    placeMs = nowMs();
+    playSoftTone(523.25 * key, 493.88 * key, 0.14, 'triangle', 0.12, 0, { send: 0.1 });
+    playSoftTone(392 * key, 349.23 * key, 0.24, 'triangle', 0.12, 0.12, { send: 0.2 });
+  }
+
+  /** Fanfare over the map's title card, in the map's own key. */
   function playShowIntro() {
-    [[392, 0], [392, 0.16], [523.25, 0.32], [659.25, 0.56], [783.99, 0.8], [1046.5, 1.1]].forEach(([f, d], i) => {
-      playSoftTone(f, f, i === 5 ? 0.9 : 0.2, 'triangle', 0.11, d, { attack: 0.012, send: 0.3 });
-      playSoftTone(f / 2, f / 2, i === 5 ? 0.9 : 0.2, 'sawtooth', 0.035, d, { attack: 0.012, lowpass: 1500 });
+    const line = (TRACK_THEMES[currentTheme] || TRACK_THEMES.toyshop).fanfare;
+    line.forEach(([note, d], i) => {
+      const f = noteHz(note);
+      const len = i === line.length - 1 ? 0.9 : 0.22;
+      playSoftTone(f, f, len, 'triangle', 0.14, d, { attack: 0.012, send: 0.3 });
+      playSoftTone(f / 2, f / 2, len, 'sawtooth', 0.06, d, { attack: 0.012, lowpass: 1900 });
     });
   }
 
   function playFirework(volume = 1) {
-    playSoftTone(110, 38, 0.4, 'sine', 0.2 * volume, 0, { attack: 0.003 });
-    playWarmNoise(0.55, 2200, 0.1 * volume, 'bandpass', 0.04, { freqEndMult: 0.35, q: 0.6 });
+    playThump(130, 40, 0.36, 0.16 * volume);
+    playWarmNoise(0.6, 2600, 0.55 * volume, 'bandpass', 0.03, { freqEndMult: 0.35, q: 0.6, attack: 0.004 });
+    for (let i = 0; i < 4; i++) playWarmNoise(0.03, 3000 + i * 500, 0.12 * volume, 'bandpass', 0.22 + i * 0.07 + Math.random() * 0.03, { q: 2, attack: 0.002 });
   }
 
   /** Builds for `len` seconds, then a cymbal. */
   function playDrumroll(len = 1.6) {
-    const n = Math.floor(len / 0.055);
-    for (let i = 0; i < n; i++) playWarmNoise(0.05, 420 + (i % 2) * 90, 0.05 + 0.1 * (i / n), 'bandpass', i * 0.055, { q: 1.2 });
-    playWarmNoise(1.1, 6200, 0.16, 'highpass', len, { q: 0.5 });
+    if (!awake()) return;
+    const n = Math.floor(len / 0.06);
+    for (let i = 0; i < n; i++) playDrum('snare', ctx.currentTime + i * 0.06, 0.12 + 0.34 * (i / n) ** 1.5, sfxGain, i % 2 ? 1 : 1.06);
+    playWarmNoise(1.1, 4200, 0.3, 'highpass', len, { q: 0.5, usePink: false, attack: 0.003 });
   }
 
+  /** Stops the race music dead, plays you over the line, then the menu tune picks up. */
   function playFinish(isWinner = false) {
+    if (!awake()) return;
+    const beat = 0.125;
+    const line = isWinner
+      ? [[523.25, 0], [523.25, 1], [523.25, 2], [659.25, 3], [783.99, 5], [659.25, 6], [783.99, 7], [1046.5, 8]]
+      : [[392, 0], [440, 1], [523.25, 2], [659.25, 4], [523.25, 6]];
+    line.forEach(([f, at], i) => {
+      const len = i === line.length - 1 ? 1.3 : 0.24;
+      playWarmBell(f, len, 0.16, at * beat, { octaveAmt: 0.35, send: 0.3 });
+      playSoftTone((f / 2) * key, (f / 2) * key, len * 0.9, 'sawtooth', isWinner ? 0.07 : 0.045, at * beat, { attack: 0.012, lowpass: isWinner ? 2400 : 1500, send: 0.1 });
+    });
+    const end = line[line.length - 1][1] * beat;
+    const chord = isWinner ? [523.25, 659.25, 783.99, 1318.51] : [329.63, 392, 523.25];
+    chord.forEach((f) => playSoftTone(f * key, f * key, 1.5, 'triangle', 0.06, end, { attack: 0.02, send: 0.3 }));
     if (isWinner) {
-      const line = [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5];
-      line.forEach((n, i) => {
-        const last = i === line.length - 1;
-        playWarmBell(n, last ? 0.65 : 0.18, 0.16, i * 0.105, {
-          octaveAmt: 0.24,
-          send: 0.32,
-        });
-      });
-      // Lush final Cmaj9 warm chord cushion
-      [523.25, 659.25, 783.99, 987.77, 1174.66].forEach((f) => {
-        playSoftTone(f, f, 0.85, 'sine', 0.055, 0.525, { attack: 0.03, send: 0.35 });
-      });
-    } else {
-      const line = [440, 523.25, 659.25, 783.99];
-      line.forEach((n, i) => {
-        playWarmBell(n, i === line.length - 1 ? 0.55 : 0.18, 0.145, i * 0.11, {
-          octaveAmt: 0.20,
-          send: 0.30,
-        });
-      });
+      playThump(130, 65, 0.4, 0.22, end);
+      for (let i = 0; i < 9; i++) playDrum('jingle', ctx.currentTime + end + i * 0.125, 0.24 - i * 0.015, sfxGain);
+      playDrum('snare', ctx.currentTime + end, 0.5, sfxGain, 0.9);
     }
+    startResultsMusic(end + 1.7);
   }
-
   // -------------------------------------------------------------------------
-  // Sample-Accurate Lookahead Web Audio Music Sequencer
+  // The band
   // -------------------------------------------------------------------------
-  const SEMI = {
-    C: 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4,
-    F: 5, 'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8, A: 9,
-    'A#': 10, Bb: 10, B: 11,
+  const BASS_TONE = [1, 0.62, 0.46, 0.3, 0.18, 0.1]; // a phone plays everything here but the first
+  /** How loud each part sits in each tune's voice. */
+  const MIX = {
+    box: { lead: 0.22, harmony: 0.1, bass: 0.16, chord: 0.05, arp: 0.05, kick: 0.5, snare: 0.32, shaker: 0.16, extra: 0.16 },
+    fiddle: { lead: 0.3, harmony: 0.12, bass: 0.13, chord: 0.05, arp: 0.05, kick: 0.32, snare: 0.26, shaker: 0.15, extra: 0.24 },
+    theremin: { lead: 0.115, harmony: 0.06, bass: 0.16, chord: 0.045, arp: 0.055, kick: 0.5, snare: 0.32, shaker: 0.16, extra: 0.1 },
+    bells: { lead: 0.16, harmony: 0, bass: 0.18, chord: 0.05, arp: 0, kick: 0.5, snare: 0.32, shaker: 0.16, extra: 0.2 },
+    rhodes: { lead: 0.2, harmony: 0.09, bass: 0.16, chord: 0.045, arp: 0.055, kick: 0.26, snare: 0.2, shaker: 0.1, extra: 0.1 },
   };
 
-  function noteHz(name) {
-    if (!name || name === '-' || name === '.') return 0;
-    const m = /^([A-G][#b]?)(-?\d)$/.exec(name);
-    if (!m) return 0;
-    const midi = (parseInt(m[2], 10) + 1) * 12 + SEMI[m[1]];
-    return 440 * Math.pow(2, (midi - 69) / 12);
+  function playMusicTone(f, time, len, vol, shape, attack, send, lowpass = null) {
+    playSoftTone(f, f, len, shape, vol, 0, { attack, send, lowpass, dest: musicGain, startTime: time });
   }
 
-  function parseSeq(str) {
-    return str.trim().split(/\s+/).map(noteHz);
-  }
-
-  function parseChord(names) {
-    return names.map(noteHz);
-  }
-
-  // Warm Music Instrument Voices (ALL smooth, zero square waves!)
-  function playMusicKick(time, vol = 0.25) {
-    const osc = ctx.createOscillator();
+  /** All the notes of a chord share one filter and one envelope. */
+  function playMusicChord(freqs, shift, time, duration, vol, cutoff) {
+    if (!takeVoice(time, time + duration)) return;
     const g = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(120, time);
-    osc.frequency.exponentialRampToValueAtTime(44, time + 0.115);
-
-    g.gain.setValueAtTime(0.0001, time);
-    g.gain.linearRampToValueAtTime(vol, time + 0.005);
-    g.gain.exponentialRampToValueAtTime(0.0005, time + 0.18);
-
-    osc.connect(g);
-    g.connect(musicGain);
-    osc.start(time);
-    osc.stop(time + 0.20);
-  }
-
-  function playMusicSnare(time, vol = 0.068) {
-    // Soft brushed acoustic snare (pink noise @ 1800Hz) + delicate body tap
-    playWarmNoise(0.095, 1800, vol, 'bandpass', 0, {
-      freqEndMult: 0.92,
-      q: 0.85,
-      attack: 0.004,
-      usePink: true,
-      dest: musicGain,
-      startTime: time,
-    });
-    playSoftTone(195, 128, 0.065, 'sine', vol * 0.55, 0, {
-      attack: 0.003,
-      dest: musicGain,
-      startTime: time,
-    });
-  }
-
-  function playMusicShaker(time, vol = 0.025) {
-    if (!whiteNoiseBuffer) return;
-    const src = ctx.createBufferSource();
-    src.buffer = whiteNoiseBuffer;
-
-    const hp = ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.setValueAtTime(7500, time);
-
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, time);
-    g.gain.linearRampToValueAtTime(vol, time + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.0004, time + 0.044);
-
-    src.connect(hp);
-    hp.connect(g);
-    g.connect(musicGain);
-    src.start(time, Math.random() * 0.3);
-    src.stop(time + 0.055);
-  }
-
-  function playMusicBass(freq, time, duration, vol = 0.20) {
-    if (!freq) return;
-    // Warm plucked upright / synth bass: sine sub + lowpassed triangle punch
-    const oscS = ctx.createOscillator();
-    const gS = ctx.createGain();
-    oscS.type = 'sine';
-    oscS.frequency.setValueAtTime(freq, time);
-    gS.gain.setValueAtTime(0.0001, time);
-    gS.gain.linearRampToValueAtTime(vol, time + 0.006);
-    gS.gain.exponentialRampToValueAtTime(0.0005, time + duration);
-    oscS.connect(gS);
-    gS.connect(musicGain);
-    oscS.start(time);
-    oscS.stop(time + duration + 0.025);
-
-    const oscT = ctx.createOscillator();
-    const flt = ctx.createBiquadFilter();
-    const gT = ctx.createGain();
-    oscT.type = 'triangle';
-    oscT.frequency.setValueAtTime(freq, time);
-    flt.type = 'lowpass';
-    flt.frequency.setValueAtTime(480, time);
-    flt.frequency.exponentialRampToValueAtTime(210, time + duration);
-    flt.Q.value = 0.7;
-    gT.gain.setValueAtTime(0.0001, time);
-    gT.gain.linearRampToValueAtTime(vol * 0.44, time + 0.005);
-    gT.gain.exponentialRampToValueAtTime(0.0005, time + duration * 0.85);
-    oscT.connect(flt);
-    flt.connect(gT);
-    gT.connect(musicGain);
-    oscT.start(time);
-    oscT.stop(time + duration + 0.025);
-  }
-
-  function playMusicChord(freqs, time, duration, vol = 0.036, cutoff = 1150, send = 0.14) {
-    if (!freqs || !freqs.length) return;
-    freqs.forEach((f, idx) => {
-      if (!f) return;
-      const osc = ctx.createOscillator();
-      const flt = ctx.createBiquadFilter();
-      const g = ctx.createGain();
-      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(f, time);
-      flt.type = 'lowpass';
-      flt.frequency.setValueAtTime(cutoff, time);
-      flt.Q.value = 0.6;
-      const atk = Math.min(duration * 0.35, 0.016);
-      g.gain.setValueAtTime(0.0001, time);
-      g.gain.linearRampToValueAtTime(vol, time + atk);
-      g.gain.exponentialRampToValueAtTime(0.0004, time + duration);
-      osc.connect(flt);
-      flt.connect(g);
-      connectWithSend(g, musicGain, send);
+    envelope(g, vol, time, Math.min(duration * 0.35, 0.016), duration);
+    connectWithSend(g, musicGain, 0.15);
+    const tone = filter('lowpass', cutoff, 0.6, g);
+    freqs.forEach((f, i) => {
+      const osc = oscillator(i % 2 ? 'sine' : 'triangle', f * shift, tone);
       osc.start(time);
       osc.stop(time + duration + 0.03);
     });
   }
 
-  // -------------------------------------------------------------------------
-  // One original theme per world (8-bar / 128-step loops), each with its own lead instrument
-  // -------------------------------------------------------------------------
-  const chords = (text) => text.split('|').map((bar) => parseChord(bar.trim().split(' ')));
-  /** Broken chords: one digit per step picks a chord note, '-' rests. */
-  const arpFrom = (bars, pattern, octave) =>
-    bars.flatMap((bar) => [...pattern].map((c) => (c === '-' ? 0 : bar[Number(c) % bar.length] * octave)));
-  /** Bass line from one root and one fifth per bar: 'r', 'f' or '-' per step. */
-  const bassFrom = (roots, pattern) =>
-    parseSeq(roots).flatMap((root) => [...pattern].map((c) => (c === 'r' ? root : c === 'f' ? root * 1.5 : c === 'o' ? root * 2 : 0)));
-
-  const TOY_CHORDS = chords('C4 E4 G4 B4|A3 C4 E4 G4|D4 F4 A4 C5|G3 B3 D4 F4|C4 E4 G4 Bb4|F3 A3 C4 E4|F3 Ab3 C4 D4|G3 B3 D4 F4');
-  const REEL_CHORDS = chords('A3 C4 E4 A4|G3 B3 D4 G4|A3 C4 E4 A4|E3 G3 B3 E4|F3 A3 C4 F4|G3 B3 D4 G4|A3 C4 E4 A4|E3 G#3 B3 E4');
-  const UFO_CHORDS = chords('E3 G3 B3 F#4|C4 E4 G4 B4|A3 C4 E4 B4|B3 D#4 F#4 A4|E3 G3 B3 F#4|G3 B3 D4 A4|F3 A3 C4 E4|B3 D#4 F#4 A4');
-
-  const TRACK_THEMES = {
-    // Livi Toy Night: a wound-up music box with a cheeky bounce
-    toyshop: {
-      bpm: 134, voice: 'box', leadVol: 0.15, leadLenSteps: 3, leadAttack: 0.004, leadSend: 0.26,
-      chordCutoff: 1300, chordVol: 0.032, chordSend: 0.14, chordHits: [4, 12], chordLenSteps: 1.4,
-      kickSteps: [0, 8, 14], snareSteps: [4, 12], arpVol: 0.03, arpSend: 0.24,
-      barChords: TOY_CHORDS,
-      melody: parseSeq(
-        'G5 - E5 - G5 - C6 - B5 - G5 - E5 - - - ' +
-        'A5 - E5 - A5 - C6 - B5 - A5 - G5 - - - ' +
-        'F5 - A5 - D6 - C6 - A5 - F5 - D5 - E5 - ' +
-        'F5 - F#5 - G5 - B5 - D6 - - - B5 - G5 - ' +
-        'E6 - D6 - C6 - G5 - Bb5 - C6 - G5 - - - ' +
-        'A5 - C6 - F6 - E6 - C6 - A5 - F5 - - - ' +
-        'Ab5 - C6 - D6 - F6 - D6 - C6 - Ab5 - - - ' +
-        'G5 - A5 - B5 - D6 - C6 - - - C6 - - -'
-      ),
-      arp: arpFrom(TOY_CHORDS, '--0--2--3--2-1-3', 4),
-      bass: bassFrom('C3 A2 D3 G2 C3 F2 F2 G2', 'r---f---r---f-f-'),
-    },
-
-    // The Five Sisters: a minor-key reel, stamped out on the bings
-    sisters: {
-      bpm: 116, voice: 'fiddle', leadVol: 0.075, leadLenSteps: 1.15, leadAttack: 0.012, leadSend: 0.2,
-      chordCutoff: 900, chordVol: 0.045, chordSend: 0.12, chordHits: [0, 4, 6, 10, 12], chordLenSteps: 1.5,
-      kickSteps: [0, 4, 8, 12], snareSteps: [2, 6, 10, 14, 15], arpVol: 0.028, arpSend: 0.16,
-      barChords: REEL_CHORDS,
-      melody: parseSeq(
-        'A5 - E5 A5 C6 A5 E5 A5 B5 A5 G5 E5 D5 E5 G5 A5 ' +
-        'B5 - G5 B5 D6 B5 G5 B5 A5 G5 E5 D5 B4 D5 E5 G5 ' +
-        'A5 - E5 A5 C6 A5 E5 A5 C6 D6 E6 D6 C6 B5 A5 G5 ' +
-        'E5 G5 B5 E6 D6 B5 G5 B5 A5 G5 E5 D5 E5 - E5 - ' +
-        'C6 - A5 C6 F6 C6 A5 C6 E6 - C6 E6 D6 C6 A5 C6 ' +
-        'D6 - B5 D6 G6 D6 B5 D6 E6 D6 B5 G5 A5 B5 D6 E6 ' +
-        'E6 D6 C6 B5 A5 - E5 A5 C6 B5 A5 G5 E5 G5 A5 B5 ' +
-        'C6 A5 B5 G#5 E5 G#5 B5 D6 C6 B5 A5 G#5 A5 - A5 -'
-      ),
-      arp: arpFrom(REEL_CHORDS, '3-------3-----3-', 1),
-      bass: bassFrom('A2 G2 A2 E2 F2 G2 A2 E2', 'r-rrr-r-r-rrf-r-'),
-    },
-
-    // The Dechmont Incident: a theremin over a nervous pulse
-    dechmont: {
-      bpm: 142, voice: 'theremin', leadVol: 0.085, leadLenSteps: 5.5, leadAttack: 0.05, leadSend: 0.34,
-      chordCutoff: 1500, chordVol: 0.03, chordSend: 0.28, chordHits: [0, 3, 6, 10], chordLenSteps: 2.4,
-      kickSteps: [0, 4, 8, 12], snareSteps: [4, 12], arpVol: 0.036, arpSend: 0.3,
-      barChords: UFO_CHORDS,
-      melody: parseSeq(
-        'B5 - - - - - E6 - - - - - D#6 - E6 - ' +
-        'G6 - - - - - E6 - - - - - B5 - - - ' +
-        'C6 - - - - - E6 - - - - - C6 - B5 - ' +
-        'A5 - - - - - F#5 - - - B5 - - - - - ' +
-        'B5 - - - - - E6 - - - - - F#6 - G6 - ' +
-        'B6 - - - - - A6 - - - G6 - - - D6 - ' +
-        'F6 - - - - - E6 - - - C6 - - - A5 - ' +
-        'B5 - - - D#6 - - - F#6 - - - A6 - - -'
-      ),
-      arp: arpFrom(UFO_CHORDS, '0-2-3-2-1-2-3-20', 2),
-      bass: bassFrom('E2 C3 A2 B2 E2 G2 F2 B2', 'r-r-o-r-r-r-o-f-'),
-    },
-  };
-
-  let thereminFrom = 0;
-  /** Lead line in the voice of the current world. */
-  function playThemeLead(theme, freq, time, dur) {
-    if (theme.voice === 'box') {
-      playSoftTone(freq, freq, dur, 'sine', theme.leadVol, 0, { attack: 0.003, send: theme.leadSend, dest: musicGain, startTime: time });
-      playSoftTone(freq * 4, freq * 4, dur * 0.35, 'sine', theme.leadVol * 0.22, 0, { attack: 0.002, send: theme.leadSend, dest: musicGain, startTime: time });
-      return;
-    }
-    if (theme.voice === 'fiddle') {
-      playSoftTone(freq, freq, dur, 'sawtooth', theme.leadVol, 0, { attack: 0.012, lowpass: 2700, send: theme.leadSend, dest: musicGain, startTime: time });
-      playSoftTone(freq * 1.004, freq * 1.004, dur, 'triangle', theme.leadVol * 0.9, 0, { attack: 0.018, send: theme.leadSend, dest: musicGain, startTime: time });
-      return;
-    }
-    const osc = ctx.createOscillator();
-    const wobble = ctx.createOscillator();
-    const depth = ctx.createGain();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(thereminFrom || freq, time);
+  let slideFrom = 0;
+  function playTheremin(freq, time, dur, vol) {
+    if (!takeVoice(time, time + dur)) return;
+    const g = ctx.createGain();
+    // A little second and third harmonic: a pure whistle this long is hard on the ears
+    const osc = oscillator(wave(1, 0.3, 0.12), freq, g);
+    osc.frequency.setValueAtTime(slideFrom || freq, time);
     osc.frequency.exponentialRampToValueAtTime(freq, time + 0.09);
-    thereminFrom = freq;
-    wobble.frequency.value = 6.2;
+    slideFrom = freq;
+    const depth = gain(0, osc.frequency);
     depth.gain.setValueAtTime(0, time);
-    depth.gain.linearRampToValueAtTime(freq * 0.014, time + dur * 0.5);
-    wobble.connect(depth);
-    depth.connect(osc.frequency);
-    gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(theme.leadVol, time + theme.leadAttack);
-    gain.gain.setValueAtTime(theme.leadVol, time + dur * 0.7);
-    gain.gain.exponentialRampToValueAtTime(0.0004, time + dur);
-    osc.connect(gain);
-    connectWithSend(gain, musicGain, theme.leadSend);
-    osc.start(time);
-    wobble.start(time);
-    osc.stop(time + dur + 0.03);
-    wobble.stop(time + dur + 0.03);
+    depth.gain.linearRampToValueAtTime(freq * 0.013, time + dur * 0.5);
+    const wobble = oscillator('sine', 6.2, depth);
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(vol, time + 0.05);
+    g.gain.setValueAtTime(vol, time + dur * 0.7);
+    g.gain.exponentialRampToValueAtTime(0.0004, time + dur);
+    connectWithSend(g, musicGain, 0.3);
+    for (const o of [osc, wobble]) {
+      o.start(time);
+      o.stop(time + dur + 0.03);
+    }
   }
 
-  // Sparkling Star-Power Arpeggio Anthem (156 BPM, warm Rhodes + shimmering bells!)
-  const STAR_THEME = {
-    bpm: 156,
-    leadVol: 0.13,
-    barChords: [
-      parseChord(['C4', 'E4', 'G4', 'B4']),   // Cmaj7
-      parseChord(['D4', 'F#4', 'A4', 'C5']),  // D7
-      parseChord(['E4', 'G4', 'B4', 'D5']),   // Em7
-      parseChord(['G4', 'B4', 'D5', 'F5']),   // G7
-    ],
-    melody: parseSeq(
-      'C5 E5 G5 C6 G5 E5 C5 E5 G5 C6 E6 C6 G5 E5 G5 C6 ' +
-      'D5 F#5 A5 D6 A5 F#5 D5 F#5 A5 D6 F#6 D6 A5 F#5 A5 D6 ' +
-      'E5 G5 B5 E6 B5 G5 E5 G5 B5 E6 G6 E6 B5 G5 B5 E6 ' +
-      'G5 B5 D6 G6 D6 B5 G5 B5 D6 G6 B6 G6 D6 B5 D6 F6'
-    ),
-    bass: parseSeq(
-      'C3 C2 C3 C2 C3 C2 C3 C2 C3 C2 C3 C2 C3 C2 C3 G2 ' +
-      'D3 D2 D3 D2 D3 D2 D3 D2 D3 D2 D3 D2 D3 D2 D3 A2 ' +
-      'E3 E2 E3 E2 E3 E2 E3 E2 E3 E2 E3 E2 E3 E2 E3 B2 ' +
-      'G3 G2 G3 G2 G3 G2 G3 G2 G3 G2 G3 G2 G3 F3 E3 D3'
-    ),
-  };
-
-  // Gentle 4-bar Cozy Winter Music-Box / Rhodes Title Theme (112 BPM, F Major)
-  const MENU_THEME = {
-    bpm: 112,
-    leadVol: 0.095,
-    chordVol: 0.024,
-    bassVol: 0.12,
-    barChords: [
-      parseChord(['F3', 'A3', 'C4', 'E4']),   // Fmaj7
-      parseChord(['D3', 'F3', 'A3', 'C4']),   // Dm7
-      parseChord(['Bb3', 'D4', 'F4', 'A4']),  // Bbmaj7
-      parseChord(['C4', 'D4', 'F4', 'G4']),   // C9sus4
-    ],
-    melody: parseSeq(
-      'A4 - C5 - F5 - E5 - C5 - - A4 - - - - ' +
-      'F5 - - E5 - D5 - A4 - - - C5 - - - - ' +
-      'D5 - F5 - A5 - G5 - F5 - - D5 - - - - ' +
-      'E5 - - D5 - C5 - G4 - - - A4 - C5 - -'
-    ),
-    arp: parseSeq(
-      '- F5 - A5 - C6 - A5 - F5 - C6 - A5 - - ' +
-      '- D5 - F5 - A5 - F5 - D5 - A5 - F5 - - ' +
-      '- D5 - F5 - Bb5 - F5 - D5 - Bb5 - F5 - - ' +
-      '- C5 - F5 - G5 - C6 - G5 - F5 - E5 - -'
-    ),
-    bass: parseSeq(
-      'F2 - - - C3 - - - F2 - - - C3 - - - ' +
-      'D2 - - - A2 - - - D2 - - - A2 - - - ' +
-      'Bb2 - - - F2 - - - Bb2 - - - F2 - - - ' +
-      'C3 - - - G2 - - - C3 - - - G2 - - -'
-    ),
-  };
-
-  function getStepDurationSec() {
-    if (musicMode === 'menu') {
-      return 60 / MENU_THEME.bpm / 4;
-    }
-    const theme = starMusicMode ? STAR_THEME : (TRACK_THEMES[currentTheme] || TRACK_THEMES.toyshop);
-    const tempoMult = (!starMusicMode && finalLapMode) ? 1.2 : 1.0;
-    const bpm = theme.bpm * tempoMult;
-    return 60 / bpm / 4; // 16th-note step duration in seconds
+  function playLeadNote(voice, freq, time, dur, vol) {
+    if (voice === 'box') {
+      playMusicTone(freq, time, dur, vol, wave(1, 0.3, 0.1), 0.003, 0.3);
+      playMusicTone(freq * 4, time, dur * 0.35, vol * 0.16, 'sine', 0.002, 0.2); // the tink of the comb
+    } else if (voice === 'fiddle') {
+      playMusicTone(freq, time, dur, vol, 'sawtooth', 0.014, 0.2, 2900);
+    } else if (voice === 'theremin') playTheremin(freq, time, dur, vol);
+    else playMusicTone(freq, time, dur, vol, wave(1, voice === 'bells' ? 0.35 : 0.24, 0.08), voice === 'bells' ? 0.005 : 0.012, 0.3);
   }
 
-  function scheduleStep(stepIndex, time, stepSec) {
-    const canPlay = musicMode === 'menu' || (musicMode === 'race' && racingAudioActive);
-    if (!ctx || muted || !musicEnabled || !canPlay || ctx.state !== 'running') {
-      return;
+  function currentTune() {
+    if (musicMode === 'menu') return MENU_THEME;
+    return starMusicMode ? STAR_THEME : TRACK_THEMES[currentTheme] || TRACK_THEMES.toyshop;
+  }
+
+  /** @param quiet the bare bones, for the flyover before the race */
+  function scheduleStep(tune, stepIndex, time, stepSec, quiet) {
+    const partLen = tune.parts.A.lead.length;
+    const [name, octave, playingParts] = tune.form[Math.floor(stepIndex / partLen) % tune.form.length];
+    const part = tune.parts[name];
+    const step = stepIndex % partLen;
+    const beat = step % 16;
+    const pushing = finalLapMode && musicMode === 'race';
+    const has = (p) => (quiet ? 'at'.includes(p) : playingParts.includes(p) || (pushing && 'kst'.includes(p)));
+    const shift = pushing && !starMusicMode ? FINAL_LAP_KEY : 1;
+    const mix = MIX[tune.voice];
+    const t = step % 2 ? time + stepSec * tune.swing : time;
+
+    const lead = part.lead[step];
+    if (lead && has('l')) playLeadNote(tune.voice, lead * shift * 2 ** octave, t, stepSec * tune.leadLen, mix.lead);
+    if (part.harmony?.[step] && has('h')) {
+      playMusicTone(part.harmony[step] * shift * 2 ** octave, t, stepSec * Math.min(3, tune.leadLen), mix.harmony, wave(1, 0.3, 0.1), 0.012, 0.2);
     }
-
-    if (musicMode === 'menu') {
-      const len = MENU_THEME.melody.length;
-      const step = stepIndex % len;
-      const barStep = step % 16;
-      const barIdx = Math.floor(step / 16) % MENU_THEME.barChords.length;
-
-      const leadFreq = MENU_THEME.melody[step];
-      const arpFreq = MENU_THEME.arp[step];
-      const bassFreq = MENU_THEME.bass[step];
-
-      if (leadFreq > 0) {
-        playRhodes(leadFreq, time, stepSec * 3.1, MENU_THEME.leadVol, musicGain, {
-          attack: 0.016,
-          send: 0.28,
-          h2Ratio: 0.16,
-          h3Ratio: 0.035,
-        });
-      }
-      if (arpFreq > 0) {
-        playSoftTone(arpFreq, arpFreq, stepSec * 1.9, 'sine', 0.028, 0, {
-          attack: 0.008,
-          send: 0.30,
-          dest: musicGain,
-          startTime: time,
-        });
-      }
-      if (bassFreq > 0) {
-        playMusicBass(bassFreq, time, stepSec * 3.2, MENU_THEME.bassVol);
-      }
-      if (barStep === 0) {
-        playMusicChord(MENU_THEME.barChords[barIdx], time, stepSec * 13.5, MENU_THEME.chordVol, 960, 0.22);
-      }
-      if (barStep === 4 || barStep === 12) {
-        playMusicShaker(time, 0.011);
-      }
-      return;
+    if (part.arp?.[step] && has('a')) playMusicTone(part.arp[step] * shift, t, stepSec * 1.6, mix.arp, wave(1, 0.2), 0.005, 0.3);
+    if (part.bass[step] && has('b')) playMusicTone(part.bass[step] * shift, t, stepSec * (musicMode === 'menu' ? 3.4 : 1.8), mix.bass, wave(...BASS_TONE), 0.005, 0, 1400);
+    if (tune.chordHits.includes(beat) && has('c')) {
+      playMusicChord(part.barChords[step >> 4], shift, t, stepSec * tune.chordLen, mix.chord, tune.chordCutoff);
     }
-
-    if (starMusicMode) {
-      const len = STAR_THEME.melody.length;
-      const step = stepIndex % len;
-      const barStep = step % 16;
-      const barIdx = Math.floor(step / 16) % STAR_THEME.barChords.length;
-
-      const leadFreq = STAR_THEME.melody[step];
-      const bassFreq = STAR_THEME.bass[step];
-      if (leadFreq > 0) {
-        playRhodes(leadFreq, time, stepSec * 1.45, STAR_THEME.leadVol, musicGain, {
-          attack: 0.005,
-          send: 0.24,
-          h2Ratio: 0.22,
-          h3Ratio: 0.06,
-        });
-        // Delicate octave bell sparkle on strong beats
-        if (barStep % 2 === 0 && leadFreq * 2 < 7500) {
-          playSoftTone(leadFreq * 2, leadFreq * 2, stepSec * 1.1, 'sine', 0.042, 0, {
-            attack: 0.004,
-            send: 0.26,
-            dest: musicGain,
-            startTime: time,
-          });
-        }
-      }
-      if (bassFreq > 0) {
-        playMusicBass(bassFreq, time, stepSec * 0.92, 0.19);
-      }
-      if (barStep === 0 || barStep === 8) {
-        playMusicChord(STAR_THEME.barChords[barIdx], time, stepSec * 6.5, 0.032, 1300, 0.16);
-      }
-      if (barStep % 4 === 0) playMusicKick(time, 0.24);
-      if (barStep === 4 || barStep === 12) playMusicSnare(time, 0.055);
-      if (barStep % 2 === 0) playMusicShaker(time, barStep % 4 === 2 ? 0.025 : 0.017);
-      return;
-    }
-
-    const theme = TRACK_THEMES[currentTheme] || TRACK_THEMES.toyshop;
-    const len = theme.melody.length;
-    const step = stepIndex % len;
-    const barStep = step % 16;
-    const barIdx = Math.floor(step / 16) % theme.barChords.length;
-
-    const leadFreq = theme.melody[step];
-    const arpFreq = theme.arp ? theme.arp[step] : 0;
-    const bassFreq = theme.bass[step];
-
-    if (leadFreq > 0) {
-      playThemeLead(theme, leadFreq, time, stepSec * theme.leadLenSteps);
-    }
-
-    if (arpFreq > 0) {
-      playSoftTone(arpFreq, arpFreq, stepSec * 1.45, 'sine', theme.arpVol, 0, {
-        attack: 0.005,
-        send: theme.arpSend,
-        dest: musicGain,
-        startTime: time,
-      });
-    }
-
-    if (bassFreq > 0) {
-      playMusicBass(bassFreq, time, stepSec * 1.65, 0.21);
-    }
-
-    if (theme.chordHits.includes(barStep)) {
-      const stabSteps = theme.chordLenSteps || 2.1;
-      playMusicChord(
-        theme.barChords[barIdx],
-        time,
-        stepSec * stabSteps,
-        theme.chordVol,
-        theme.chordCutoff,
-        theme.chordSend
-      );
-    }
-
-    if (theme.kickSteps.includes(barStep)) {
-      playMusicKick(time, 0.24);
-    }
-    if (theme.snareSteps.includes(barStep)) {
-      playMusicSnare(time, finalLapMode ? 0.068 : 0.056);
-    }
-    if (barStep % 2 === 0) {
-      const shakerVol = barStep % 4 === 2 ? 0.025 : 0.016;
-      playMusicShaker(time, finalLapMode ? Math.min(0.028, shakerVol * 1.12) : shakerVol);
-    }
+    if (tune.kickSteps.includes(beat) && has('k')) playDrum('kick', t, mix.kick);
+    if (tune.snareSteps.includes(beat) && has('s')) playDrum('snare', t, mix.snare);
+    // The last bar of each half gets a little fill
+    if (has('s') && !quiet && step >> 4 === part.barChords.length - 1 && (beat === 13 || beat === 14)) playDrum('snare', t, mix.snare * (beat === 14 ? 0.8 : 0.5));
+    if (beat % 2 === 0 && has('t')) playDrum('shaker', t, mix.shaker * (beat % 4 === 2 ? 1 : 0.6));
+    if (tune.extraSteps.includes(beat) && has('x')) playDrum(tune.extra, t, mix.extra * (beat % 8 === 0 ? 1 : 0.7), musicGain, tune.extra === 'tock' && beat % 8 ? 0.84 : 1);
   }
 
   function schedulerTick() {
     if (!musicRunning) return;
-    const canPlay = musicMode === 'menu' || (musicMode === 'race' && racingAudioActive);
+    watchClock();
+    const quiet = musicMode === 'race' && !racingAudioActive;
+    const canPlay = musicMode === 'menu' || (musicMode === 'race' && (racingAudioActive || introActive));
     if (!ctx || ctx.state !== 'running' || muted || !musicEnabled || !canPlay) {
       if (ctx) nextNoteTime = ctx.currentTime + 0.05;
       return;
     }
 
-    const themeKey = musicMode === 'menu' ? 'menu' : (starMusicMode ? 'star' : currentTheme);
-    if (themeKey !== lastThemeKey) {
-      lastThemeKey = themeKey;
+    // The race proper starts from the top, whatever the flyover was playing
+    const tune = currentTune();
+    const id = `${tune.voice}${quiet ? '?' : ''}`;
+    if (id !== playing) {
+      playing = id;
       musicStep = 0;
+      slideFrom = 0;
     }
+    key = musicMode !== 'race' ? 1 : (currentTheme === 'dechmont' && !starMusicMode ? 2 ** (-5 / 12) : 1) * (finalLapMode && !starMusicMode ? FINAL_LAP_KEY : 1);
 
     const now = ctx.currentTime;
     // Prevent catch-up note bursts after tab pause / backgrounding
-    if (nextNoteTime < now - 0.15) {
-      nextNoteTime = now + 0.04;
-    }
+    if (nextNoteTime < now - 0.1) nextNoteTime = now + 0.04;
 
-    const stepSec = getStepDurationSec();
-    while (nextNoteTime < now + LOOKAHEAD_SEC) {
-      scheduleStep(musicStep, nextNoteTime, stepSec);
+    const stepSec = 60 / (tune.bpm * (finalLapMode && musicMode === 'race' && !starMusicMode ? FINAL_LAP_TEMPO : 1)) / 4;
+    while (nextNoteTime < now + LOOKAHEAD) {
+      scheduleStep(tune, musicStep, Math.max(now, nextNoteTime), stepSec, quiet);
       nextNoteTime += stepSec;
       musicStep++;
     }
   }
 
   function setTrackTheme(trackId) {
-    if (TRACK_THEMES[trackId]) {
-      currentTheme = trackId;
-    } else {
-      currentTheme = 'toyshop';
-    }
+    currentTheme = TRACK_THEMES[trackId] ? trackId : 'toyshop';
   }
 
   function setMusicState(state = {}) {
     if (!state || typeof state !== 'object') return;
-    if (typeof state.finalLap === 'boolean') {
-      finalLapMode = state.finalLap;
+    if (typeof state.finalLap === 'boolean') finalLapMode = state.finalLap;
+    if (typeof state.starActive === 'boolean') starMusicMode = state.starActive;
+  }
+
+  function play(mode, delay = 0.06) {
+    if (musicMode !== mode || !musicRunning) playing = '';
+    musicMode = mode;
+    if (ctx) {
+      nextNoteTime = ctx.currentTime + delay;
+      // Undo whatever the finish did to the volume
+      for (const g of [musicDuck.gain, musicEcho.gain]) {
+        g.cancelScheduledValues(ctx.currentTime);
+        g.setTargetAtTime(1, ctx.currentTime, 0.02);
+      }
     }
-    if (typeof state.starActive === 'boolean') {
-      starMusicMode = state.starActive;
-    }
+    if (musicRunning) return;
+    musicRunning = true;
+    if (typeof window !== 'undefined') schedulerTimer = window.setInterval(schedulerTick, SCHEDULER_MS);
   }
 
   function startMenuMusic() {
-    if (musicMode !== 'menu') {
-      musicStep = 0;
-      lastThemeKey = 'menu';
-    }
-    musicMode = 'menu';
-    if (!musicRunning) {
-      musicRunning = true;
-      nextNoteTime = ctx ? ctx.currentTime + 0.06 : 0;
-      if (typeof window !== 'undefined') {
-        schedulerTimer = window.setInterval(schedulerTick, SCHEDULER_INTERVAL_MS);
-      }
-    } else if (ctx) {
-      nextNoteTime = ctx.currentTime + 0.06;
-    }
+    if (musicMode === 'menu' && musicRunning) return; // called on every tap in the menus
+    play('menu');
   }
 
   function startMusic() {
-    musicMode = 'race';
-    lastThemeKey = starMusicMode ? 'star' : currentTheme;
-    musicStep = 0;
-    if (!musicRunning) {
-      musicRunning = true;
-      nextNoteTime = ctx ? ctx.currentTime + 0.05 : 0;
-      if (typeof window !== 'undefined') {
-        schedulerTimer = window.setInterval(schedulerTick, SCHEDULER_INTERVAL_MS);
-      }
-    } else if (ctx) {
-      nextNoteTime = ctx.currentTime + 0.05;
+    play('race');
+  }
+
+  /** Cut the race music for the fanfare, then relax into the menu tune. */
+  function startResultsMusic(delay) {
+    play('menu', delay);
+    const now = ctx.currentTime;
+    for (const g of [musicDuck.gain, musicEcho.gain]) {
+      g.cancelScheduledValues(now);
+      g.setTargetAtTime(0, now, 0.03);
+      g.setValueAtTime(1, now + delay - 0.02);
     }
   }
 
@@ -1945,6 +1723,26 @@ export function createAudioEngine() {
     }
   }
 
+  const effects = {
+    playHop, playLand, playDriftTier, playBoost, playCocoaBoost, playMushroomBounce, playAbyssFall, playLakituRescue, playBoostRing,
+    playRocketStart, playTrick, playCoin, playSlipstream, playItemPickup, playShieldBlock, playBlueShellLaunch, playBlueShellWarning,
+    playBlueShellImpact, playRouletteTick, playItemAward, playSnowballThrow, playBaubleDrop, playStarActivate, playVoice, playKartNoise,
+    playSleigh, playBlizzard, playHit, playParp, playShowIntro, playFirework, playDrumroll, playGag, playGotcha, playWallBump,
+    playCountdown, playLap, playFinish, playUiClick, playUiSelect, playUiBack, playUiToggle, playUiStart, playOvertake, playOvertaken,
+    playLanternNote, playPianoKey,
+  };
+  for (const [name, fn] of Object.entries(effects)) {
+    effects[name] = (...args) => {
+      const was = level;
+      level = LEVELS[name] ?? 1;
+      try {
+        fn(...args);
+      } finally {
+        level = was;
+      }
+    };
+  }
+
   return {
     unlock,
     handleVisibilityChange,
@@ -1954,51 +1752,7 @@ export function createAudioEngine() {
     isMusicEnabled: () => musicEnabled,
     updateEngine,
     updateCountdownRev,
-    playHop,
-    playDriftTier,
-    playBoost,
-    playCocoaBoost,
-    playMushroomBounce,
-    playAbyssFall,
-    playLakituRescue,
-    playBoostRing,
-    playRocketStart,
-    playTrick,
-    playCoin,
-    playSlipstream,
-    playItemPickup,
-    playShieldBlock,
-    playBlueShellLaunch,
-    playBlueShellWarning,
-    playBlueShellImpact,
-    playRouletteTick,
-    playItemAward,
-    playSnowballThrow,
-    playBaubleDrop,
-    playStarActivate,
-    playVoice,
-    playKartNoise,
-    playSleigh,
-    playBlizzard,
-    playHit,
-    playParp,
-    playShowIntro,
-    playFirework,
-    playDrumroll,
-    playGag,
-    playGotcha,
-    playWallBump,
-    playCountdown,
-    playLap,
-    playFinish,
-    playUiClick,
-    playUiSelect,
-    playUiBack,
-    playUiToggle,
-    playUiStart,
-    playOvertake,
-    playLanternNote,
-    playPianoKey,
+    ...effects,
     setTrackTheme,
     setMusicState,
     startMenuMusic,

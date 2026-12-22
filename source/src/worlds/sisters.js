@@ -20,6 +20,7 @@ const def = {
   laps: 3,
   accent: '#ff7a1a',
   roadHalfWidth: 10.4,
+  rim: 0xffa45c,
   fogColor: 0xf08a5c, fogNear: 260, fogFar: 1150,
   light: { sky: 0xffd9c2, ground: 0x7a3b52, ambient: 1.05, sun: 0xffc27a, sunPower: 2.3 },
   sunPos: [-160, 90, 60],
@@ -34,9 +35,10 @@ const speckle = (c, w, h, n, tones) => {
 };
 function shaleRoad() {
   return lambert(canvasTexture(256, 512, (c, w, h) => {
-    c.fillStyle = '#a77f86'; c.fillRect(0, 0, w, h);
-    speckle(c, w, h, 1500, ['rgba(70,36,50,0.28)', 'rgba(226,150,120,0.3)', 'rgba(255,214,190,0.14)']);
-    c.fillStyle = 'rgba(70,36,50,0.28)'; c.fillRect(54, 0, 26, h); c.fillRect(w - 80, 0, 26, h);
+    // Cool against the red hills, so the way ahead is never in doubt
+    c.fillStyle = '#8c86ab'; c.fillRect(0, 0, w, h);
+    speckle(c, w, h, 1500, ['rgba(40,28,66,0.3)', 'rgba(190,150,170,0.26)', 'rgba(222,214,255,0.14)']);
+    c.fillStyle = 'rgba(40,28,66,0.3)'; c.fillRect(54, 0, 26, h); c.fillRect(w - 80, 0, 26, h);
     c.fillStyle = 'rgba(255,240,232,0.85)'; c.fillRect(0, 0, 9, h); c.fillRect(w - 9, 0, 9, h);
     for (let y = 0; y < h; y += 128) c.fillRect(w / 2 - 4, y + 18, 8, 58);
   }));
@@ -79,7 +81,7 @@ function layout({ m, u }) {
     },
   });
   const boulder = (t, ph, r) => ({
-    type: 'boulder', t, radius: r, model: () => model((k) => k.rock(r, SHALE[1], null, { detail: 1, ao: 0.4, tint: (x, y, z, b) => (fbm2D(x * 0.9 + 5, z * 0.9 + y, 2) > 0.52 ? rgb(0xe07a48) : b) })),
+    type: 'boulder', t, radius: r, model: () => model((k) => k.rock(r, 0x2b2430, null, { detail: 1, ao: 0.3, tint: (x, y, z, b) => (fbm2D(x * 0.9 + 5, z * 0.9 + y, 2) > 0.6 ? rgb(0xffa02e) : b) })),
     at: (time) => ({ lat: Math.sin(time * 0.85 + ph) * 9, y: r + Math.abs(Math.sin(time * 3.4 + ph)) * 0.7 }),
     animate: (mesh, time) => mesh.rotateZ((-Math.sin(time * 0.85 + ph) * 9) / r),
   });

@@ -19,12 +19,24 @@ const _lookSample = createSampleStruct();
 
 const _desiredPos = new THREE.Vector3();
 const _desiredLook = new THREE.Vector3();
-const _aheadTarget = new THREE.Vector3();
 const _forward = new THREE.Vector3();
 const _camPos = new THREE.Vector3();
 const _camLook = new THREE.Vector3();
 const _fallAnchorPos = new THREE.Vector3();
 const _showcaseTarget = new THREE.Vector3();
+const _fwd = new THREE.Vector3(0, 0, -1);
+const _side = new THREE.Vector3(1, 0, 0);
+const _above = new THREE.Vector3(0, 1, 0);
+const _across = new THREE.Vector3();
+const _pivot = new THREE.Vector3();
+const _behind = createSampleStruct();
+const _ease = new THREE.Vector3();
+const _easeLook = new THREE.Vector3();
+const _level = new THREE.Vector3();
+const _v = new THREE.Vector3();
+const RAD = Math.PI / 180;
+/** How far down the screen the wheels sit: above the thumbs' row of buttons, with the road opening out above. */
+const KART_AT = 0.74;
 
 /**
  * Spring-damped 3rd-person Mario Kart 8 Deluxe follow camera with corner anticipation
@@ -60,6 +72,18 @@ export function createChaseCamera(camera) {
   let wasFalling = false;
   let wasRespawning = false;
   let wasCannon = false;
+  let wasFollowing = false;
+  let rigFov = 62;
+  let camLat = 0;
+  let lookYaw = 0;
+  let lookTip = 0;
+  let lastBoost = 0;
+  let punch = 0;
+  let kick = 0;
+  let surge = 0;
+  let topAir = 0;
+  let bang = 0;
+  let thump = 0;
 
   function applyFov(targetFov, rate) {
     // Open vertical FOV on narrow portrait phones so both track edges & chasms stay clearly visible
@@ -96,6 +120,8 @@ export function createChaseCamera(camera) {
     wasFalling = false;
     wasRespawning = false;
     wasCannon = false;
+    wasFollowing = false;
+    lookYaw = lookTip = lastBoost = punch = kick = surge = topAir = bang = thump = 0;
     camera.fov = currentFov;
     camera.updateProjectionMatrix();
   }
@@ -257,11 +283,110 @@ export function createChaseCamera(camera) {
 
     camHeading = racer.heading || 0;
     smoothAirY = 0;
+    wasFollowing = false;
     wasLookBack = false;
     wasFalling = false;
     wasRespawning = false;
     wasCannon = false;
     initialized = true;
+  }
+
+  /**
+   * The normal racing view. Everything is worked out around the kart in the road's own frame, so the
+   * kart stays at the same spot on the screen through loops, dips and barrel rolls, clear of the
+   * thumbs in both bottom corners. Leaves the result in _desiredPos, _desiredLook and rigFov.
+   */
+  function followRig(racer, track, dt, boosting) {
+    const fresh = !initialized || !(wasFollowing || wasCannon);
+    const ease = (rate) => (fresh ? 1 : 1 - Math.exp(-rate * dt));
+    const speed = racer.speed || 0;
+    const riding = (racer.sleighTimer || 0) > 0;
+
+    // The road's frame, with the joins between samples smoothed out
+    _fwd.lerp(_sample.tangent, ease(13)).normalize();
+    _side.lerp(_sample.right, ease(13));
+    _side.addScaledVector(_fwd, -_side.dot(_fwd)).normalize();
+    _above.crossVectors(_side, _fwd).normalize();
+
+    // A fresh boost throws the kart forward and the camera has to catch up
+    const boost = racer.boostTimer || 0;
+    if (boost > lastBoost + 0.2) punch = Math.min(1.5, 0.55 + 0.25 * (racer.boostTier || 1));
+    lastBoost = boost;
+    punch *= Math.exp(-3.2 * dt);
+    kick += (punch - kick) * ease(13);
+    surge += ((boosting ? 1 : 0) - surge) * ease(boosting ? 6 : 2.6);
+
+    // A thump when the wheels come down after a real jump
+    if (racer.airborne) topAir = Math.max(topAir, racer.airY || 0);
+    else if (topAir > 0) {
+      if (topAir > 1) bang = Math.min(0.7, topAir * 0.18);
+      topAir = 0;
+    }
+    bang *= Math.exp(-9 * dt);
+    thump += (bang - thump) * ease(20);
+
+    // How wide a view the screen needs. Long phones already see plenty to the sides, so they get
+    // less height of view and the kart does not shrink.
+    const pace = Math.min(1, Math.max(0, speed / 48));
+    const wide = 45 + pace * 3.5 + surge * 4 + kick * 3 + Math.min(2, smoothAirY * 0.4);
+    const aspect = Math.max(1, camera.aspect || 1);
+    rigFov = THREE.MathUtils.clamp(2 * Math.atan(Math.tan(wide * RAD) / aspect) / RAD, 50, 74);
+
+    const dist = (riding ? 11 : 7.6 + pace * 1.2) + surge * 0.4 + kick * 1.25 + Math.min(2.2, smoothAirY * 0.3);
+    const height = (riding ? 5 : 3.75 + pace * 0.35) + smoothAirY * 0.62 - thump;
+
+    // Shoves and swerves move the kart on the screen a little before the view follows
+    const lat = racer.lat || 0;
+    if (fresh || Math.abs(camLat - lat) > 6) camLat = lat;
+    camLat += (lat - camLat) * ease(12);
+    camLat = THREE.MathUtils.clamp(camLat, lat - 1.2, lat + 1.2);
+
+    const cosH = Math.cos(camHeading);
+    const sinH = Math.sin(camHeading);
+    _forward.copy(_fwd).multiplyScalar(cosH).addScaledVector(_side, sinH).normalize();
+    _across.copy(_side).multiplyScalar(cosH).addScaledVector(_fwd, -sinH).normalize();
+
+    _pivot.copy(racer.worldPos).addScaledVector(_side, camLat - lat);
+    _desiredPos.copy(_pivot).addScaledVector(_forward, -dist).addScaledVector(_above, height);
+
+    // Stay between the walls and above the road, going by the road where the camera is
+    const back = racer.t - (dist * cosH) / track.totalLength;
+    sampleTrack(track, back < 0 ? back + 1 : back, _behind);
+    _v.subVectors(_desiredPos, _behind.pos);
+    const camSide = _v.dot(_behind.right);
+    const limit = (_behind.wallHW ?? track.wallHalfWidth) - 0.7;
+    const over = camSide - THREE.MathUtils.clamp(camSide, -limit, limit);
+    if (over) _desiredPos.addScaledVector(_behind.right, -over);
+    const low = 2.2 - _v.dot(_behind.up);
+    if (low > 0) _desiredPos.addScaledVector(_behind.up, low);
+
+    // Turn a little towards where the road goes next, and tip up or down with it
+    const reach = 16 + Math.min(1.3, speed / 48) * 18;
+    sampleTrack(track, racer.t + reach / track.totalLength, _aheadSample);
+    _v.copy(_aheadSample.pos).addScaledVector(_aheadSample.right, lat * 0.5).sub(racer.worldPos);
+    const yaw = THREE.MathUtils.clamp(Math.atan2(_v.dot(_across), Math.max(8, _v.dot(_forward))) * 0.3, -0.13, 0.13);
+    const tip = THREE.MathUtils.clamp(Math.atan2(_v.dot(_above), reach) * 0.3, -0.1, 0.08);
+    lookYaw += (yaw - lookYaw) * ease(3.6);
+    lookTip += (tip - lookTip) * ease(4.5);
+
+    // Pitch that puts the wheels KART_AT of the way down the screen, whatever its shape
+    const wheels = Math.atan2(height - smoothAirY * 0.75, dist);
+    const pitch = wheels - Math.atan((KART_AT * 2 - 1) * Math.tan(rigFov * 0.5 * RAD)) - lookTip;
+    const dropped = Math.max(-5.5, Math.min(0, racer.airY || 0)) * 0.06;
+    const down = Math.tan(pitch - dropped);
+    _desiredLook
+      .copy(_desiredPos)
+      .addScaledVector(_forward, 18 * Math.cos(lookYaw))
+      .addScaledVector(_across, 18 * Math.sin(lookYaw))
+      .addScaledVector(_above, -18 * down);
+  }
+
+  /** The road's up, with ordinary banking halved: enough to feel a bend without tipping the horizon about. */
+  function levelled(s) {
+    let roll = s.bank || 0;
+    roll -= Math.PI * 2 * Math.round(roll / (Math.PI * 2));
+    const keep = THREE.MathUtils.smoothstep(Math.abs(roll), 0.22, 0.6);
+    return _level.copy(s.up).applyAxisAngle(s.tangent, -roll * 0.55 * (1 - keep));
   }
 
   function updateRaceFollow(racer, track, dt, time, lookBack = false) {
@@ -296,9 +421,7 @@ export function createChaseCamera(camera) {
       -0.13,
       0.13
     );
-    const targetCamHeading = isCannon
-      ? 0
-      : (racer.heading || 0) - cornerLag + (racer.drifting ? (racer.driftDir || 0) * 0.1 : 0);
+    const targetCamHeading = isCannon ? 0 : (racer.heading || 0) - cornerLag + (racer.drifting ? (racer.driftDir || 0) * 0.1 : 0);
     const headingRate = isCannon ? 7.0 : racer.drifting ? 5.0 : 6.0;
     const headingSpring = 1 - Math.exp(-headingRate * safeDt);
     if (!initialized || isFalling) {
@@ -359,85 +482,46 @@ export function createChaseCamera(camera) {
         .addScaledVector(_sample.tangent, -12.0)
         .addScaledVector(_sample.up, 1.45 + smoothAirY * 0.72);
     } else if (isCannon) {
-      // Cinematic Star Cannon Flight framing: wider & slightly lower behind the soaring kart!
-      const distBack = 11.2;
-      const heightUp = 2.2 + smoothAirY * 0.88;
-
-      _desiredPos
-        .copy(racer.worldPos)
-        .addScaledVector(_forward, -distBack)
-        .addScaledVector(_sample.up, heightUp);
-
-      const minCamUp = 2.4;
-      const curUp =
-        (_desiredPos.x - _sample.pos.x) * _sample.up.x +
-        (_desiredPos.y - _sample.pos.y) * _sample.up.y +
-        (_desiredPos.z - _sample.pos.z) * _sample.up.z;
-      if (curUp < minCamUp) {
-        _desiredPos.addScaledVector(_sample.up, minCamUp - curUp);
-      }
-
-      _desiredLook
-        .copy(racer.worldPos)
-        .addScaledVector(_forward, 13.5)
-        .addScaledVector(_sample.up, 1.7 + smoothAirY * 1.02);
-
-      _aheadTarget
-        .copy(_aheadSample.pos)
-        .addScaledVector(_aheadSample.right, (racer.lat || 0) * 0.65)
-        .addScaledVector(_aheadSample.up, 1.7 + smoothAirY * 1.02);
-
-      _desiredLook.lerp(_aheadTarget, 0.12);
+      // Flying: sit behind and a little above, with the kart in the middle and the landing in view below it
+      const k = initialized ? 1 - Math.exp(-7 * safeDt) : 1;
+      _fwd.lerp(_sample.tangent, k).normalize();
+      _side.lerp(_sample.right, k);
+      _side.addScaledVector(_fwd, -_side.dot(_fwd)).normalize();
+      _above.crossVectors(_side, _fwd).normalize();
+      _pivot.copy(racer.worldPos).addScaledVector(_sample.up, racer.airY || 0);
+      _desiredPos.copy(_pivot).addScaledVector(_fwd, -10.5).addScaledVector(_above, 3.4);
+      _desiredLook.copy(_pivot).addScaledVector(_fwd, 14).addScaledVector(_above, -0.4);
     } else {
-      // Planted, weighty Mario Kart 8 follow framing
-      const airDistExtra = Math.min(2.2, smoothAirY * 0.30);
-      const riding = (racer.sleighTimer || 0) > 0;
-      const distBack = (riding ? 9.2 : boosting ? 6.9 : 6.6) + airDistExtra;
-      const heightUp = (riding ? 3.9 : boosting ? 2.8 : 3.05) + smoothAirY * 0.62;
-      const dropLookOffset = Math.max(-5.5, Math.min(0, racer.airY || 0)) * 0.75;
-
-      _desiredPos
-        .copy(racer.worldPos)
-        .addScaledVector(_forward, -distBack)
-        .addScaledVector(_sample.up, heightUp);
-
-      // Keep camera safely above the cliff/road plane even while kart dips over an abyss lip
-      const minCamUp = 2.6;
-      const curUp =
-        (_desiredPos.x - _sample.pos.x) * _sample.up.x +
-        (_desiredPos.y - _sample.pos.y) * _sample.up.y +
-        (_desiredPos.z - _sample.pos.z) * _sample.up.z;
-      if (curUp < minCamUp) {
-        _desiredPos.addScaledVector(_sample.up, minCamUp - curUp);
-      }
-
-      _desiredLook
-        .copy(racer.worldPos)
-        .addScaledVector(_forward, 11.5)
-        .addScaledVector(_sample.up, 1.45 + smoothAirY * 0.82 + dropLookOffset);
-
-      // Gentle 18% corner look-ahead blend that assists readability without overriding kart heading
-      _aheadTarget
-        .copy(_aheadSample.pos)
-        .addScaledVector(_aheadSample.right, (racer.lat || 0) * 0.52)
-        .addScaledVector(_aheadSample.up, 1.45 + smoothAirY * 0.82);
-
-      _desiredLook.lerp(_aheadTarget, 0.18);
+      followRig(racer, track, safeDt, boosting);
     }
+    const following = !isFalling && !isLookBack && !isCannon;
 
     // Snap immediately on first frame, rescue cut, or Look-Back toggle to avoid whip-panning
     if (!initialized || isLookBack !== wasLookBack) {
       _camPos.copy(_desiredPos);
       _camLook.copy(_desiredLook);
+      _ease.set(0, 0, 0);
+      _easeLook.set(0, 0, 0);
       initialized = true;
+    } else if (following || isCannon) {
+      // These hold the kart steady on the screen by themselves; only the hand-over between shots is eased
+      if (!(wasFollowing || wasCannon) || isCannon !== wasCannon) {
+        _ease.subVectors(_camPos, _desiredPos);
+        _easeLook.subVectors(_camLook, _desiredLook);
+      }
+      _ease.multiplyScalar(Math.exp(-(isCannon ? 4.5 : 6) * safeDt));
+      _easeLook.multiplyScalar(Math.exp(-(isCannon ? 6 : 7) * safeDt));
+      _camPos.addVectors(_desiredPos, _ease);
+      _camLook.addVectors(_desiredLook, _easeLook);
     } else {
-      const posRate = isFalling ? 6.5 : isLookBack ? 18.0 : isCannon ? 10.5 : 13.5;
-      const lookRate = isFalling ? 9.5 : isLookBack ? 20.0 : isCannon ? 13.5 : 16.5;
+      const posRate = isFalling ? 6.5 : 18.0;
+      const lookRate = isFalling ? 9.5 : 20.0;
       const posSpring = 1 - Math.exp(-posRate * safeDt);
       const lookSpring = 1 - Math.exp(-lookRate * safeDt);
       _camPos.lerp(_desiredPos, posSpring);
       _camLook.lerp(_desiredLook, lookSpring);
     }
+    wasFollowing = following;
     wasLookBack = isLookBack;
     wasFalling = isFalling;
     wasRespawning = isRespawning;
@@ -446,26 +530,21 @@ export function createChaseCamera(camera) {
     // Damped hit shake
     camera.position.copy(_camPos);
     if (shakeTrauma > 0.005) {
-      const mag = shakeTrauma * shakeTrauma * 0.85;
-      camera.position.x += Math.sin(time * 62) * mag;
-      camera.position.y += Math.cos(time * 74) * mag * 0.7;
+      const mag = shakeTrauma * shakeTrauma * 0.55;
+      camera.position.addScaledVector(_sample.right, Math.sin(time * 62) * mag);
+      camera.position.addScaledVector(_sample.up, Math.cos(time * 74) * mag * 0.7);
       shakeTrauma = Math.max(0, shakeTrauma - safeDt * 2.4);
     }
 
-    leanTo(_sample.up, 1 - Math.exp(-9 * safeDt));
+    leanTo(levelled(_sample), 1 - Math.exp(-8 * safeDt));
     camera.lookAt(_camLook);
 
     // Dynamic Boost + Speed + Airtime FOV Kick (calibrated for BASE_MAX_SPEED = 48.0)
-    const speedFactor = Math.min(1, Math.max(0, (racer.speed || 0) / 48.0));
-    const airFovBonus = Math.min(4.0, smoothAirY * 0.62);
-    const targetFov = isFalling
-      ? 64.0
-      : isLookBack
-      ? 64.5
-      : isCannon
-      ? 76.0
-      : (boosting ? 75.0 : 60.5 + speedFactor * 6.5) + airFovBonus;
-    applyFov(targetFov, Math.min(1, safeDt * 6.5));
+    if (following) {
+      applyFov(rigFov, Math.min(1, safeDt * 9));
+    } else {
+      applyFov(isFalling ? 64.0 : isLookBack ? 64.5 : 76.0, Math.min(1, safeDt * 6.5));
+    }
   }
 
   function updateFinishOrbit(racer, track, dt, time) {

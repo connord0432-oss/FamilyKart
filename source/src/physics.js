@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { sampleTrack, wrapT, getSplitHalfWidthAt, stepLanternRun } from './tracks.js';
+import { steerHelp } from './steerhelp.js';
 
 export const SPEED_CLASSES = {
   '100cc': 0.85,
@@ -21,7 +22,17 @@ export const PHYSICS = {
   TIER2_TIME: 1.35,
   TIER3_TIME: 2.30,
   SPIN_DURATION: 0.95,
-  INVULN_DURATION: 2.2,
+  // Bumping into something on the road is a shorter mishap than being got by an item
+  BUMP_SPIN_DURATION: 0.72,
+  // A spinning kart keeps rolling, so nobody has to start again from a standstill
+  SPIN_ROLL_SPEED: 15,
+  INVULN_DURATION: 3.0,
+  // Touching a road hazard further out than this share of its width only shoves the kart aside
+  GLANCE_FROM: 0.62,
+  // Hit again soon after the last one? Then you are left alone for longer
+  MERCY_PER_HIT: 3.0,
+  MERCY_MAX: 6.0,
+  MERCY_MEMORY: 18,
   STAR_DURATION: 5.0,
   STAR_BONUS_SPEED: 14.0,
   // Santa's Sleigh: autopilot rocket ride for racers at the back
@@ -43,6 +54,11 @@ export const PHYSICS = {
   DRIFT_RATE_OUT: 0.20,
   DRIFT_RATE_NEUTRAL: 0.62,
   DRIFT_RATE_IN: 1.38,
+  // How fast the steering wheel can turn and come back, in full locks per second
+  WHEEL_TURN: 7.5,
+  WHEEL_RETURN: 12,
+  // Let go and the kart settles onto the road's own direction at this rate
+  SELF_STRAIGHTEN: 1.7,
   // Holding full lock without drifting scrubs a little top speed
   GRIP_SCRUB: 0.09,
 };
@@ -71,18 +87,6 @@ const _sampleBefore = {
 };
 
 const _sampleAfter = {
-  pos: new THREE.Vector3(),
-  tangent: new THREE.Vector3(),
-  right: new THREE.Vector3(),
-  up: new THREE.Vector3(),
-  bank: 0,
-  curvature: 0,
-  surface: 'road',
-  roadHW: undefined,
-  wallHW: undefined,
-};
-
-const _sampleLook = {
   pos: new THREE.Vector3(),
   tangent: new THREE.Vector3(),
   right: new THREE.Vector3(),
@@ -295,10 +299,13 @@ export function triggerSpinOut(racer, events, cause = 'bump', by = null) {
     return false;
   }
 
-  racer.spinTimer = PHYSICS.SPIN_DURATION;
+  const spin = cause === 'bump' ? PHYSICS.BUMP_SPIN_DURATION : PHYSICS.SPIN_DURATION;
+  const recent = racer.recentHits || 0; // drains away over MERCY_MEMORY seconds a hit
+  racer.spinTimer = spin;
   racer.spinCause = cause;
   racer.spinBy = by;
-  racer.invulnTimer = PHYSICS.SPIN_DURATION + PHYSICS.INVULN_DURATION;
+  racer.invulnTimer = spin + PHYSICS.INVULN_DURATION + Math.min(PHYSICS.MERCY_MAX, recent * PHYSICS.MERCY_PER_HIT);
+  racer.recentHits = recent + 1;
   racer.drifting = false;
   racer.driftDir = 0;
   racer.driftCharge = 0;
@@ -318,7 +325,7 @@ export function triggerSpinOut(racer, events, cause = 'bump', by = null) {
   racer.steerRate = 0;
   racer.smoothSteer = 0;
   racer.slideVel = 0;
-  racer.speed = Math.min(racer.speed, 20);
+  racer.speed = Math.min(racer.speed, 24);
   racer.cleanLap = false;
 
   // Section 11: Drop at most 2 Gold Coins on direct hit
@@ -878,8 +885,10 @@ export function stepKartPhysics(racer, input, track, dt, raceActive, raceTime, s
   // Spin-out state
   if (racer.spinTimer > 0) {
     racer.spinTimer = Math.max(0, racer.spinTimer - dt);
-    racer.speed = Math.max(0, racer.speed - 28 * dt);
+    racer.speed = Math.max(Math.min(racer.speed, PHYSICS.SPIN_ROLL_SPEED), racer.speed - 28 * dt);
     racer.steerRate = 0;
+    // Come out of it facing along the road
+    racer.heading *= Math.max(0, 1 - 5 * dt);
     racer.smoothSteer = 0;
     racer.smartSteerActive = false;
     // Gently bleed airborne height if spun mid-air (respecting open abyss drop-offs)
@@ -960,7 +969,7 @@ export function stepKartPhysics(racer, input, track, dt, raceActive, raceTime, s
   if (!racer.airborne) {
     if (driftJustPressed && racer.hopTimer <= 0 && !racer.drifting && racer.speed > 6.0) {
       racer.hopTimer = PHYSICS.HOP_DURATION;
-      racer.pendingDriftDir = Math.abs(steerIn) > 0.12 ? Math.sign(steerIn) : 0;
+      racer.pendingDriftDir = Math.abs(steerIn) > 0.22 ? Math.sign(steerIn) : 0;
       events.push({ type: 'hop', racer });
     }
 
@@ -970,10 +979,9 @@ export function stepKartPhysics(racer, input, track, dt, raceActive, raceTime, s
       racer.airY = 4 * PHYSICS.HOP_HEIGHT * u * (1 - u);
       racer.hopY = racer.airY;
 
-      // Commit or refine drift direction during early hop like MK8
-      if ((racer.pendingDriftDir === 0 || u < 0.5) && Math.abs(steerIn) > 0.14) {
-        racer.pendingDriftDir = Math.sign(steerIn);
-      }
+      // The side is whatever the thumb says when the wheels come down; a resting thumb says nothing
+      if (Math.abs(steerIn) > 0.22) racer.pendingDriftDir = Math.sign(steerIn);
+      else if (u > 0.6) racer.pendingDriftDir = 0;
 
       if (racer.hopTimer <= 0) {
         racer.airY = 0;
@@ -1114,12 +1122,13 @@ export function stepKartPhysics(racer, input, track, dt, raceActive, raceTime, s
   const iceGrip = racer.onIce ? 0.84 : 1.0;
   const airSteerMult = racer.airborne ? 0.92 : 1.0;
 
-  // Smooth input ramp (attack = 11.5, release = 16.5) + progressive precision curve (x^1.35)
-  // Snappy, planted tire bite with zero mushy lag while keeping micro-taps silky!
+  // A thumb is already smooth, so follow it closely. A key goes from nothing to full lock in one
+  // frame, so the wheel can only turn so fast.
   const prevSmooth = racer.smoothSteer || 0;
   const isReleasing = Math.abs(steerIn) < Math.abs(prevSmooth) || steerIn * prevSmooth < 0;
-  const steerSmoothRate = isReleasing ? 16.5 : 11.5;
-  racer.smoothSteer = prevSmooth + (steerIn - prevSmooth) * (1 - Math.exp(-steerSmoothRate * dt));
+  const wheelStep = (isReleasing ? PHYSICS.WHEEL_RETURN : PHYSICS.WHEEL_TURN) * dt;
+  racer.smoothSteer =
+    prevSmooth + THREE.MathUtils.clamp((steerIn - prevSmooth) * (1 - Math.exp(-26 * dt)), -wheelStep, wheelStep);
   if (Math.abs(steerIn) < 0.005 && Math.abs(racer.smoothSteer) < 0.005) {
     racer.smoothSteer = 0;
   }
@@ -1161,154 +1170,15 @@ export function stepKartPhysics(racer, input, track, dt, raceActive, raceTime, s
     racer.steerRate += (targetSteerRate - racer.steerRate) * Math.min(1, dt * responseRate);
     racer.heading += racer.steerRate * dt;
 
-    // Subtle front-wheel caster self-alignment for composed straight-line stability
-    if (
-      Math.abs(steerIn) < 0.04 &&
-      !racer.drifting &&
-      !racer.airborne &&
-      Math.abs(racer.heading) < 0.42
-    ) {
-      racer.heading -= racer.heading * Math.min(1, 1.25 * dt * speedRatio);
+    // Self-straightening fades in as the thumb nears the middle, so there is no step to feel
+    const loose = 1 - Math.abs(steerIn) / 0.22;
+    if (loose > 0 && !racer.airborne && Math.abs(racer.heading) < 0.5) {
+      racer.heading -= racer.heading * Math.min(1, PHYSICS.SELF_STRAIGHTEN * loose * dt * speedRatio);
     }
   }
 
-  // Toggleable Smart Steering (MK8 Golden Antenna for young/casual family members)
-  // Kid-proof guidance for Star Cannons, Broken-Road Bypass Bridges, Split Center Voids & Cliffs!
-  racer.smartSteerActive = false;
-  if (racer.smartSteer && racer.speed > 4.0 && !racer.airborne) {
-    const lookAheadLat = racer.lat + racer.speed * Math.sin(racer.heading) * 0.34;
-    const lookAheadT = wrapT(racer.t + (racer.speed * Math.cos(racer.heading) * 0.34) / track.totalLength);
-    sampleTrackDyn(track, lookAheadT, _sampleLook);
-    const lookRoadHW = _sampleLook.roadHW ?? roadHWBefore;
-    const candidateSide = Math.sign(Math.abs(lookAheadLat) > Math.abs(racer.lat) ? lookAheadLat : racer.lat) || 1;
-    const cliffSideOpen =
-      !isWallPresentAt(track, racer.t, candidateSide) ||
-      !isWallPresentAt(track, lookAheadT, candidateSide);
-
-    let alignedWithMushroom = false;
-    if (cliffSideOpen && Array.isArray(track.mushrooms) && track.mushrooms.length > 0) {
-      for (let i = 0; i < track.mushrooms.length; i++) {
-        const m = track.mushrooms[i];
-        let dT = m.t - racer.t;
-        if (dT < -0.5) dT += 1;
-        if (dT > 0.5) dT -= 1;
-        const dS = dT * track.totalLength;
-        if (dS >= -2.5 && dS <= 46 && Math.sign(m.lat) === candidateSide) {
-          const projectedLat =
-            racer.lat + Math.tan(racer.heading) * Math.max(0, dS);
-          const mRad = (m.radius || 2.2) + 2.4;
-          if (Math.abs(projectedLat - m.lat) <= mRad) {
-            alignedWithMushroom = true;
-            break;
-          }
-        }
-      }
-    }
-
-    let handledSmartGuide = false;
-
-    // Check 1: Required Star Cannon Guide
-    if (Array.isArray(track.cannons) && track.cannons.length > 0) {
-      for (let i = 0; i < track.cannons.length; i++) {
-        const c = track.cannons[i];
-        if (!c) continue;
-        let dT = c.t - racer.t;
-        if (dT < -0.5) dT += 1;
-        if (dT > 0.5) dT -= 1;
-        if (dT >= -0.002 && dT <= 0.055) {
-          const errLat = (c.lat ?? 0) - racer.lat;
-          const wantH = THREE.MathUtils.clamp(errLat * 0.14, -0.52, 0.52);
-          racer.heading += (wantH - racer.heading) * Math.min(1, 5.2 * dt);
-          racer.smartSteerActive = true;
-          handledSmartGuide = true;
-          break;
-        }
-      }
-    }
-
-    // Check 2: Broken-Road Safe Bypass Bridge Guide
-    if (!handledSmartGuide && !alignedWithMushroom && Array.isArray(track.roadGaps) && track.roadGaps.length > 0) {
-      for (let i = 0; i < track.roadGaps.length; i++) {
-        const g = track.roadGaps[i];
-        if (!g || g.sideSafeMin == null || g.sideSafeMax == null) continue;
-        let dStart = g.tStart - racer.t;
-        if (dStart < -0.5) dStart += 1;
-        if (dStart > 0.5) dStart -= 1;
-        if (isInTRange(racer.t, g.tStart, g.tEnd) || (dStart > 0 && dStart <= 0.062)) {
-          const bridgeCenter = (g.sideSafeMin + g.sideSafeMax) * 0.5;
-          const errLat = bridgeCenter - racer.lat;
-          const wantH = THREE.MathUtils.clamp(errLat * 0.14, -0.52, 0.52);
-          racer.heading += (wantH - racer.heading) * Math.min(1, 5.0 * dt);
-          racer.smartSteerActive = true;
-          handledSmartGuide = true;
-          break;
-        }
-      }
-    }
-
-    // Check 3: Split Highway Center-Void Guard
-    if (!handledSmartGuide && Array.isArray(track.splitZones) && track.splitZones.length > 0) {
-      for (let i = 0; i < track.splitZones.length; i++) {
-        const sz = track.splitZones[i];
-        if (!sz) continue;
-        let dStart = sz.tStart - racer.t;
-        if (dStart < -0.5) dStart += 1;
-        if (dStart > 0.5) dStart -= 1;
-        const splitHWHere =
-          typeof track.getSplitHalfWidthAt === 'function'
-            ? track.getSplitHalfWidthAt(isInTRange(racer.t, sz.tStart, sz.tEnd) ? racer.t : sz.tStart + (sz.fade || 0.018))
-            : getSplitHalfWidthAt(track.splitZones, isInTRange(racer.t, sz.tStart, sz.tEnd) ? racer.t : sz.tStart + (sz.fade || 0.018));
-        const activeSplitHW = Math.max(splitHWHere, isInTRange(racer.t, sz.tStart, sz.tEnd) ? 0 : (sz.gapHW || 0) * 0.5);
-        const nearSplit = isInTRange(racer.t, sz.tStart, sz.tEnd) || (dStart > 0 && dStart <= 0.048);
-        if (nearSplit && activeSplitHW > 0.1 && (Math.abs(racer.lat) < activeSplitHW + 1.6 || Math.abs(lookAheadLat) < activeSplitHW + 1.2)) {
-          const safeSide = racer.lat >= 0 ? 1 : -1;
-          const targetLat = safeSide * (activeSplitHW + 3.2);
-          const errLat = targetLat - racer.lat;
-          const wantH = THREE.MathUtils.clamp(errLat * 0.14, -0.52, 0.52);
-          racer.heading += (wantH - racer.heading) * Math.min(1, 4.8 * dt);
-          racer.smartSteerActive = true;
-          handledSmartGuide = true;
-          break;
-        }
-      }
-    }
-
-    // Check 4: Outer Cliff & Road Edge Guard
-    if (!handledSmartGuide && cliffSideOpen && !alignedWithMushroom) {
-      const cliffGuardStart = roadHWBefore - 2.85;
-      const pastGuard = Math.abs(racer.lat) - cliffGuardStart;
-      const projectedPastCliff = Math.abs(lookAheadLat) - (lookRoadHW - 1.2);
-      if (pastGuard > 0 || projectedPastCliff > 0) {
-        const urgency = THREE.MathUtils.clamp(
-          Math.max(pastGuard / 2.2, projectedPastCliff / 2.4),
-          0,
-          1
-        );
-        if (racer.heading * candidateSide > -0.28) {
-          racer.heading -= candidateSide * urgency * 3.6 * dt;
-          racer.smartSteerActive = urgency > 0.05;
-        }
-      }
-    } else if (!handledSmartGuide && !cliffSideOpen) {
-      const edgeStart = roadHWBefore - 1.85;
-      const pastEdge = Math.abs(racer.lat) - edgeStart;
-      const projectedPast = Math.abs(lookAheadLat) - (lookRoadHW - 0.75);
-
-      if (pastEdge > 0 || projectedPast > 0) {
-        const side = Math.sign(pastEdge > 0 ? racer.lat : lookAheadLat) || 1;
-        const urgency = THREE.MathUtils.clamp(
-          Math.max(pastEdge / 3.0, projectedPast / 3.4),
-          0,
-          1
-        );
-        // Gently nudge heading inward only if pointing outward or still on the shoulder
-        if (racer.heading * side > -0.22) {
-          racer.heading -= side * urgency * 2.15 * dt;
-          racer.smartSteerActive = urgency > 0.08;
-        }
-      }
-    }
-  }
+  const helpDrag = steerHelp(racer, track, _sampleBefore, steerIn, dt);
+  if (helpDrag < 1 && activeBoost <= 0) racer.speed = Math.min(racer.speed, Math.max(maxSpeed * helpDrag, racer.speed - 14 * dt));
 
   // Wide heading bounds preserve full corner freedom while preventing spline reversal
   racer.heading = THREE.MathUtils.clamp(racer.heading, -1.22, 1.22);
@@ -1541,6 +1411,15 @@ export function stepKartPhysics(racer, input, track, dt, raceActive, raceTime, s
             wallHWAfter - 1.2
           );
           events.push({ type: 'hazard_knock', racer, hazard });
+        } else if (Math.abs(racer.lat - hazard.lat) > (rad + 0.95) * PHYSICS.GLANCE_FROM) {
+          // Only clipped it: a shove and a clatter, not a spin
+          if (!(racer.bumpCooldown > 0) && !(racer.invulnTimer > 0)) {
+            const away = racer.lat >= hazard.lat ? 1 : -1;
+            racer.bumpCooldown = 0.5;
+            racer.slideVel = away * 9;
+            racer.speed *= 0.88;
+            events.push({ type: 'wall_bounce', racer });
+          }
         } else if (triggerSpinOut(racer, events)) {
           if (hazard.perRacerCooldowns) {
             hazard.perRacerCooldowns.set(racer.id, 1.4);
@@ -1885,6 +1764,16 @@ function updateProgressAndCheckpoints(racer, prevT, track, raceTime, dt, events,
   racer.unwrappedProgress = racer.totalProgress;
 }
 
+/** A side bridge ends at its own rail, a little inside the usual one, so nobody drops through the join. */
+function outerRail(track, t, lat, maxLat) {
+  const gaps = track.roadGaps;
+  for (let i = 0; gaps && i < gaps.length; i++) {
+    const g = gaps[i];
+    if (g.sideSafeMax != null && lat > g.sideSafeMin && isInTRange(t, g.tStart, g.tEnd)) return Math.min(maxLat, g.sideSafeMax - 0.1);
+  }
+  return maxLat;
+}
+
 function advanceAlongTrack(racer, track, dt, raceTime, events) {
   const prevT = racer.t;
   const dsForward = racer.speed * Math.cos(racer.heading) * dt;
@@ -1909,7 +1798,7 @@ function advanceAlongTrack(racer, track, dt, raceTime, events) {
 
   // Smooth wall gliding where a wall exists; open cliffs/abyss let karts fly freely!
   const wallHWAfter = _sampleAfter.wallHW ?? track.wallHalfWidth;
-  const maxLat = wallHWAfter - 0.85;
+  const maxLat = outerRail(track, racer.t, racer.lat, wallHWAfter - 0.85);
   if (Math.abs(racer.lat) > maxLat) {
     const wallSign = Math.sign(racer.lat);
     const wallPresent = isWallPresentAt(track, racer.t, wallSign);
@@ -2021,6 +1910,7 @@ export function resolveKartCollisions(racers, track, dt = 1 / 60) {
   const hitLat = 1.95;
   for (let i = 0; i < racers.length; i++) {
     if (racers[i].bumpCooldown > 0) racers[i].bumpCooldown -= dt;
+    if (racers[i].recentHits > 0) racers[i].recentHits = Math.max(0, racers[i].recentHits - dt / PHYSICS.MERCY_MEMORY);
   }
 
   for (let i = 0; i < racers.length; i++) {
@@ -2070,7 +1960,8 @@ export function resolveKartCollisions(racers, track, dt = 1 / 60) {
           b.lat -= pushSign * overlap;
 
           const relSpeed = Math.abs((a.speed || 0) - (b.speed || 0));
-          const nudge = THREE.MathUtils.clamp(0.025 + relSpeed * 0.0025, 0.02, 0.06);
+          // Nearly all of a bump is a shove sideways: nobody should have to steer straight again after it
+          const nudge = THREE.MathUtils.clamp(0.01 + relSpeed * 0.001, 0.01, 0.025);
           a.heading += pushSign * nudge;
           b.heading -= pushSign * nudge;
           // Shoulder-barge: both karts bounce apart instead of grinding along together

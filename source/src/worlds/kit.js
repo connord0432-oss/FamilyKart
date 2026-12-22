@@ -204,10 +204,11 @@ export function halos(list) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   g.setAttribute('size', new THREE.Float32BufferAttribute(size, 1));
+  // They dim close to, where the road would cut a big one in half (and it would cost the most)
   const m = new THREE.ShaderMaterial({
     uniforms: { map: { value: softDisc() }, power: { value: 1 }, scale: { value: 620 } },
     vertexShader: `attribute float size; varying vec3 vC; uniform float scale;
-      void main(){ vC=color; vec4 mv=modelViewMatrix*vec4(position,1.0);
+      void main(){ vec4 mv=modelViewMatrix*vec4(position,1.0); vC=color*smoothstep(5.0,20.0,-mv.z);
       gl_PointSize=min(420.0,size*scale/max(1.0,-mv.z)); gl_Position=projectionMatrix*mv; }`,
     fragmentShader: `uniform sampler2D map; uniform float power; varying vec3 vC;
       void main(){ gl_FragColor=vec4(vC*power,texture2D(map,gl_PointCoord).a*0.6); }`,

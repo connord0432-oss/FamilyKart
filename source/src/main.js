@@ -17,6 +17,7 @@ import { portrait } from './portraits.js';
 import { viewport } from './viewport.js';
 import { createBanter } from './banter.js';
 import { createAwards } from './awards.js';
+import { createCoach } from './coach.js';
 import { createParty } from './party.js';
 import { GAG_WORDS, warmGags } from './gags.js';
 import { CAST, castOf, lookOf, pickLine } from './cast.js';
@@ -26,7 +27,6 @@ import {
   stepCountdownRev,
   resolveRocketStart,
   applyAIRocketStart,
-  startSleighRide,
   stepKartPhysics,
   stepSlipstream,
   resolveKartCollisions,
@@ -37,10 +37,13 @@ import {
 } from './physics.js';
 import { initAIProfile, computeAIInput } from './ai.js';
 import { createItemManager } from './items.js';
+import { createVfx } from './vfx.js';
 import { createChaseCamera } from './camera.js';
 import { createInputManager } from './input.js';
 import { createAudioEngine } from './audio.js';
 import { createNetManager, parseRoomFromUrl } from './net.js';
+import { createOnline } from './online.js';
+import { createNetNote } from './netnote.js';
 import { createUIManager, GP_POINTS, formatOrdinal, formatRaceTime } from './ui.js';
 
 // ---------------------------------------------------------------------------
@@ -112,20 +115,6 @@ function savePostcards(cards) {
   } catch (_) {}
 }
 
-function loadLessons() {
-  try {
-    const raw = localStorage.getItem('wlc_lessons');
-    if (raw) return JSON.parse(raw) || {};
-  } catch (_) {}
-  return {};
-}
-
-function saveLessons(lessons) {
-  try {
-    localStorage.setItem('wlc_lessons', JSON.stringify(lessons));
-  } catch (_) {}
-}
-
 function sortCupStandings(ids, gpStats) {
   return [...ids].sort((a, b) => {
     const sa = gpStats[a] || { points: 0, wins: 0, seconds: 0, thirds: 0, lastPos: 99 };
@@ -159,12 +148,30 @@ renderer.toneMappingExposure = 1.12;
 renderer.shadowMap.enabled = false;
 canvasContainer.appendChild(renderer.domElement);
 
+// iPhones can take the graphics chip away while the game is in the background. Three rebuilds what
+// it can; reflections were drawn on the chip itself, so those are baked again here.
+renderer.domElement.addEventListener('webglcontextrestored', () => {
+  envCache.clear();
+  if (!app.activeTrack) return;
+  applyTrackEnvironment(app.activeTrack.def);
+  drawEverythingOnce(renderer, scene, camera)();
+});
+let blindSince = 0;
+setInterval(() => {
+  const blind = !document.hidden && renderer.getContext().isContextLost();
+  if (!blind) blindSince = 0;
+  else if (!blindSince) blindSince = Date.now();
+  // Never given back: only a fresh page helps, and a family room lets us straight back in
+  else if (Date.now() - blindSince > 4000 && performance.now() > 20000) net.isOnline() ? net.reload() : window.location.reload();
+}, 1000);
+
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.25, 1450);
 
 const chaseCam = createChaseCamera(camera);
 const party = createParty(scene);
 const awards = createAwards();
+const coach = createCoach();
 
 let drawnW = 0;
 let drawnH = 0;
@@ -196,12 +203,16 @@ window.addEventListener('touchend', unlockOnce, { passive: true });
 window.addEventListener('pointerdown', unlockOnce, { passive: true });
 window.addEventListener('keydown', unlockOnce, { passive: true });
 
-// Screen Wake Lock so mobile screens never dim/sleep mid-race while using Auto-Gas
+// Screen Wake Lock so mobile screens never dim/sleep mid-race while using Auto-Gas, or while
+// sitting in a family room waiting for somebody else
 let wakeLock = null;
+let askingWakeLock = false;
 async function updateWakeLock() {
   if (typeof navigator === 'undefined' || !navigator.wakeLock?.request) return;
-  const shouldKeepAwake = !document.hidden && (app.screen === 'race' || app.screen === 'intro');
+  const shouldKeepAwake = !document.hidden && (app.screen === 'race' || app.screen === 'intro' || net.isOnline());
   if (shouldKeepAwake && !wakeLock) {
+    if (askingWakeLock) return;
+    askingWakeLock = true;
     try {
       wakeLock = await navigator.wakeLock.request('screen');
       wakeLock.addEventListener('release', () => {
@@ -210,6 +221,7 @@ async function updateWakeLock() {
     } catch (_) {
       wakeLock = null;
     }
+    askingWakeLock = false;
   } else if (!shouldKeepAwake && wakeLock) {
     try {
       await wakeLock.release();
@@ -231,7 +243,7 @@ document.addEventListener('visibilitychange', () => {
 const app = {
   screen: 'title', // 'title' | 'lobby' | 'intro' | 'race' | 'results' | 'podium'
   menuStep: 'home', // 'home' | 'driver' | 'setup'
-  pendingMode: 'gp', // 'gp' | 'single' | 'home' | 'lobby'
+  pendingMode: 'single', // 'gp' | 'single' | 'timetrial' | 'practice' | 'home' | 'lobby'
   showHelpModal: false,
   showOptionsModal: false,
   showPostcardsModal: false,
@@ -240,7 +252,6 @@ const app = {
   profile: loadSavedProfile(),
   records: loadRecords(),
   postcards: loadPostcards(),
-  lessons: loadLessons(),
   selectedTrackId: 'toyshop',
   speedClass: input.getSpeedClass ? input.getSpeedClass() : '150cc',
   smartSteer: input.getSmartSteer ? input.getSmartSteer() : false,
@@ -301,7 +312,9 @@ const _skidSample = {
   surface: 'road',
 };
 
+const _stage = new THREE.Vector3();
 const _ghostBasis = new THREE.Matrix4();
+const _kartAt = new THREE.Vector3(); // where the player's kart is on the screen
 
 const banter = createBanter({
   say: (racer, line, mood) => ui.say(racer, line, mood),
@@ -322,7 +335,8 @@ function announceHit(victim) {
   } else if (victim.spinBy === app.localRacerId && words.them) {
     showToast(`${words.them} ${victim.name.toUpperCase()}!`, 1.6);
     audio.playGotcha();
-    input.vibrate?.(18);
+    app.vfx?.strike(victim);
+    input.vibrate?.([16, 40, 16]);
   }
 }
 
@@ -334,14 +348,59 @@ function showToast(text, duration = 1.45) {
 // ---------------------------------------------------------------------------
 // PeerJS Family Room Networking
 // ---------------------------------------------------------------------------
+const online = createOnline({
+  app,
+  audio,
+  chaseCam,
+  awards,
+  net: () => net,
+  toast: showToast,
+  events: (list) => handleGameplayEvents(list),
+  launch: launchRaceWithRoster,
+  lobby: openLobbyScreen,
+  results: (list) => showResultsScreen(list),
+  podium: (standings) => showPodiumCelebration(standings),
+  status(text) {
+    app.lobbyStatus = text;
+    app.lobbyError = false;
+    if (app.screen === 'lobby') refreshLobbyUI();
+  },
+  /** Join a race that is already going: no show, no countdown. */
+  skipIntro() {
+    app.countdownTimer = 0.001;
+    endShow();
+  },
+  /** The same screen again, with the buttons that go with running the room (or not). */
+  redraw() {
+    if (app.screen === 'lobby') refreshLobbyUI();
+    else if (app.screen === 'results') renderResults();
+    else if (app.screen === 'podium' && !app.ceremony) ui.renderPodium(app.podiumStandings, app.localRacerId, net.getRole());
+  },
+});
+const showNetNote = createNetNote(() => net.reload());
+
 const net = createNetManager({
   onStatus(text, isError) {
     app.lobbyStatus = text;
     app.lobbyError = Boolean(isError);
     if (app.screen === 'lobby') refreshLobbyUI();
+    showLobbyStatus();
   },
   onLobbyUpdate() {
     if (app.screen === 'lobby') refreshLobbyUI();
+  },
+  onNotice: showNetNote,
+  /** Out of the room for good, with the reason on the lobby screen and buttons for what to do next. */
+  onOffline(text) {
+    if (app.screen !== 'lobby') {
+      app.paused = false;
+      audio.stopMusic();
+      openLobbyScreen();
+    }
+    app.lobbyStatus = text;
+    app.lobbyError = true;
+    refreshLobbyUI();
+    showLobbyStatus();
   },
   /** Give a player the racer they asked for, or the next free one if somebody beat them to it. */
   seatPlayer(profile, others) {
@@ -352,17 +411,6 @@ const net = createNetManager({
     const look = lookOf(got);
     if (profile.name && profile.name !== want.name) look.name = profile.name;
     return { look, note: `${want.name} is taken, so you're ${got.name}. Tap your face to swap.` };
-  },
-  onRaceStart(payload) {
-    app.mode = payload.mode || 'single';
-    app.speedClass = payload.speedClass || '150cc';
-    app.gpRaceIndex = payload.gpRaceIndex || 0;
-    if (payload.gpPoints) app.gpPoints = payload.gpPoints;
-    launchRaceWithRoster(payload.trackId, payload.roster, net.getLocalPlayerId());
-  },
-  onRaceSnapshot(snapshot) {
-    if (!net.isGuest() || !app.activeTrack) return;
-    applyHostSnapshot(snapshot);
   },
   onRemoteItemUse(playerId) {
     if (!net.isHost() || !app.itemManager) return;
@@ -382,46 +430,15 @@ const net = createNetManager({
       handleGameplayEvents(evs);
     }
   },
-  onRaceResults(payload) {
-    if (!net.isGuest() || !payload?.results) return;
-    if (payload.gpPoints) app.gpPoints = payload.gpPoints;
-    if (payload.gpStats) app.gpStats = payload.gpStats;
-    payload.results.forEach((nr) => {
-      const r = app.racers.find((x) => x.id === nr.id);
-      if (r) {
-        r.finished = Boolean(nr.finished);
-        r.classified = Boolean(nr.classified);
-        r.finishTime = nr.finishTime ?? null;
-        r.lastSector = nr.lastSector || r.lastSector;
-        r.bestLap = nr.bestLap ?? r.bestLap;
-        r.rank = nr.rank || r.rank;
-      }
-    });
-    showResultsScreen(payload.results);
-  },
-  onGuestDisconnected(playerId) {
-    const r = app.racers.find((x) => x.id === playerId);
-    if (r) {
-      r.disconnected = true;
-      showToast(`${r.name} lost connection — CPU holding seat`, 2.0);
-    }
-  },
-  onHostClosed() {
-    app.paused = false;
-    audio.updateEngine(null, false);
-    audio.stopMusic();
-    app.lobbyStatus = 'Room closed by host. You can start a new race anytime.';
-    app.lobbyError = true;
-    openLobbyScreen();
-  },
   onShowPodium(standings) {
     showPodiumCelebration(standings);
   },
   onReturnLobby() {
-    app.lobbyStatus = 'Waiting for the host to pick the next race.';
+    app.lobbyStatus = `Waiting for ${net.getHostName()} to pick the next race.`;
     app.lobbyError = false;
     openLobbyScreen();
   },
+  ...online,
 });
 
 // ---------------------------------------------------------------------------
@@ -435,9 +452,15 @@ const ui = createUIManager(uiRoot, {
       openLobbyScreen();
       return;
     }
-    app.pendingMode = mode;
-    app.menuStep = 'driver';
     app.returnToLobbyAfterDriver = false;
+    if (mode === 'go') {
+      // The big button: straight on to the map it shows
+      app.pendingMode = 'single';
+      this.onLaunchFromSetup();
+      return;
+    }
+    app.pendingMode = mode;
+    app.menuStep = 'setup';
     refreshTitleUI();
   },
   onOpenDriverPicker(fromLobby = false) {
@@ -454,7 +477,7 @@ const ui = createUIManager(uiRoot, {
   onMenuBack() {
     audio.playUiBack?.();
     if (app.menuStep === 'setup') {
-      app.menuStep = 'driver';
+      app.menuStep = 'home';
       refreshTitleUI();
       return;
     }
@@ -553,11 +576,10 @@ const ui = createUIManager(uiRoot, {
     if (input.setSpeedClass) input.setSpeedClass(cc);
     refreshTitleUI();
   },
+  /** Tapping a map is all it takes to race on it. */
   onSelectTrack(trackId) {
-    audio.playUiClick?.();
     app.selectedTrackId = trackId;
-    loadPreviewTrack(trackId, true);
-    refreshTitleUI();
+    this.onLaunchFromSetup();
   },
   onToggleEasySteer() {
     const next = !(app.smartSteer && input.getAutoAccel());
@@ -584,10 +606,7 @@ const ui = createUIManager(uiRoot, {
   },
   onResetLessons() {
     audio.playUiClick?.();
-    app.lessons = {};
-    saveLessons(app.lessons);
-    showToast('Tips reset! Ready for next race.', 1.3);
-    refreshTitleUI();
+    coach.startAgain();
   },
   onResetRecords() {
     audio.playUiBack?.();
@@ -607,6 +626,12 @@ const ui = createUIManager(uiRoot, {
     loadPreviewTrack(app.selectedTrackId, true);
     audio.startMenuMusic?.();
     refreshTitleUI();
+  },
+  /** From the results: on to the next map without going back to the menus. */
+  onNextMap() {
+    const at = TRACK_DEFINITIONS.findIndex((t) => t.id === app.selectedTrackId);
+    app.selectedTrackId = TRACK_DEFINITIONS[(at + 1) % TRACK_DEFINITIONS.length].id;
+    this.onLaunchFromSetup();
   },
   onStartSingleRace() {
     audio.unlock();
@@ -783,7 +808,7 @@ function resetCup() {
   app.lastFinishOrder = null;
 }
 
-/** Racer details for the next race. Anyone who dropped out becomes a CPU. */
+/** Racer details for the next race. Anyone who left the room becomes a CPU. */
 function toRosterEntry(r) {
   return {
     id: r.id,
@@ -794,7 +819,7 @@ function toRosterEntry(r) {
     scarf: r.scarf,
     skin: r.skin,
     num: r.num,
-    isHuman: r.isHuman && !r.disconnected,
+    isHuman: net.isOnline() ? net.getPlayers().some((p) => p.id === r.id) : r.isHuman,
     aiStyle: r.ai?.style,
     aiBaseSkill: r.ai?.baseSkill,
     aiPaceOffset: r.ai?.paceOffset,
@@ -818,7 +843,7 @@ function buildOfflineRoster() {
 function seatNewcomers(roster) {
   if (!net.isHost()) return roster;
   for (const p of net.getPlayers()) {
-    if (p.disconnected || roster.some((r) => r.id === p.id)) continue;
+    if (p.away || roster.some((r) => r.id === p.id)) continue;
     const i = roster.findIndex((r) => !r.isHuman && castOf(r).id === castOf(p).id);
     const at = i >= 0 ? i : roster.findIndex((r) => !r.isHuman);
     if (at < 0) break;
@@ -839,7 +864,7 @@ function joinRoom(code) {
 }
 
 function buildOnlineRoster(humanPlayers) {
-  const roster = humanPlayers.map((p, idx) => ({
+  const roster = humanPlayers.slice(0, 8).map((p, idx) => ({
     ...lookOf(castOf(p)),
     id: p.id,
     name: p.name,
@@ -890,6 +915,8 @@ function clearSceneEntities() {
     app.itemManager.dispose();
     app.itemManager = null;
   }
+  app.vfx?.dispose();
+  app.vfx = null;
   app.kartVisuals.forEach(removeKart);
   app.kartVisuals.clear();
 
@@ -970,7 +997,7 @@ function rebuildTitleShowcaseKart() {
 // Environment Reflection Cache (one baked PMREM cubemap per circuit)
 const envCache = new Map();
 function applyTrackEnvironment(trackDef) {
-  if (!trackDef || !buildTrackEnvironment) return;
+  if (LIGHT || !trackDef || !buildTrackEnvironment) return; // the phone's cheaper surfaces never look at it
   let envTex = envCache.get(trackDef.id);
   if (!envTex) {
     envTex = buildTrackEnvironment(renderer, trackDef);
@@ -995,6 +1022,8 @@ function loadPreviewTrack(trackId, withShowcase = true) {
 }
 
 function showTitleScreen() {
+  app.launch = null;
+  ui.hideCover();
   viewport.wantSideways(false);
   app.screen = 'title';
   app.racers = [];
@@ -1033,6 +1062,8 @@ function refreshTitleUI() {
 }
 
 function openLobbyScreen() {
+  app.launch = null;
+  ui.hideCover();
   viewport.wantSideways(false);
   app.screen = 'lobby';
   document.getElementById('speed-lines')?.classList.add('hidden');
@@ -1051,6 +1082,11 @@ function openLobbyScreen() {
   refreshLobbyUI();
 }
 
+/** On a sideways phone the message can be below the bottom of the screen, where nobody sees it. */
+function showLobbyStatus() {
+  if (app.screen === 'lobby' && app.lobbyStatus) document.getElementById('lobby-status')?.scrollIntoView({ block: 'nearest' });
+}
+
 function refreshLobbyUI() {
   ui.renderLobby({
     role: net.getRole(),
@@ -1065,6 +1101,7 @@ function refreshLobbyUI() {
     localId: net.getLocalPlayerId(),
     profile: app.profile,
   });
+  updateWakeLock();
 }
 
 /** See-through copy of the player's kart for the Time Trial ghost. */
@@ -1095,11 +1132,27 @@ function skipShow() {
 function endShow() {
   app.showIntroduced = true;
   ui.hideShow();
-  app.bannerSub = input.getAutoAccel() ? 'Hold DRIFT on "2" for Rocket Start!' : 'Hold GAS on "2" for Rocket Start!';
+  app.bannerSub = 'Get ready!';
 }
 
+/**
+ * Building a map keeps a phone busy for a moment, so put its picture up first and give the phone
+ * two frames to show it. A tap always gets an answer straight away.
+ */
 function launchRaceWithRoster(trackId, roster, localId) {
   viewport.wantSideways(true);
+  ui.showCover(trackId);
+  const launch = (app.launch = () => {
+    if (app.launch !== launch) return; // something else happened first
+    app.launch = null;
+    buildRace(trackId, roster, localId);
+    requestAnimationFrame(() => ui.hideCover());
+  });
+  if (document.hidden) launch();
+  else requestAnimationFrame(() => requestAnimationFrame(launch));
+}
+
+function buildRace(trackId, roster, localId) {
   clearSceneEntities();
   resetFinishOrder();
   input.setRaceInputActive?.(true);
@@ -1113,7 +1166,8 @@ function launchRaceWithRoster(trackId, roster, localId) {
   if (track.setStartLights) track.setStartLights(0, false);
 
   const isSolo = app.mode === 'timetrial' || app.mode === 'practice';
-  app.itemManager = isSolo ? null : createItemManager(track, scene);
+  app.vfx = createVfx(scene);
+  app.itemManager = isSolo ? null : createItemManager(track, scene, app.vfx);
   app.localRacerId = localId;
   app.racers = [];
   app.paused = false;
@@ -1166,14 +1220,15 @@ function launchRaceWithRoster(trackId, roster, localId) {
   app.shownTrack = `${app.mode}_${trackId}`;
   app.screen = 'intro';
   app.countdownTimer = COUNTDOWN + (showtime ? SHOW_TIME : 0);
+  app.onlineRace = net.isOnline() ? net.getRaceId() : '';
+  app.autopilot = 0;
+  app.hadHelp = false;
   app.showIntroduced = !showtime;
   app.showSpoke = false;
   app.lastCountdownInt = 4;
   app.raceTime = 0;
   app.bannerText = showtime ? '' : '3';
-  app.bannerSub = input.getAutoAccel()
-    ? 'Hold DRIFT on "2" for Rocket Start!'
-    : 'Hold GAS on "2" for Rocket Start!';
+  app.bannerSub = 'Get ready!';
   app.bannerTimer = 0;
   app.toastText = '';
   app.toastTimer = 0;
@@ -1185,6 +1240,7 @@ function launchRaceWithRoster(trackId, roster, localId) {
   app.warningBeepCooldown = 0;
   app.lastLocalRank = 0;
   banter.reset();
+  coach.newRace();
   warmGags();
   app.racers.forEach((r) => portrait(r)); // the speech bubbles need these the moment someone talks
 
@@ -1203,6 +1259,7 @@ function launchRaceWithRoster(trackId, roster, localId) {
     autoAccel: input.getAutoAccel(),
     showTouchControls: needsTouchControls(),
     netRole: net.getRole(),
+    solo: isSolo,
     input,
   });
   if (showtime) {
@@ -1220,6 +1277,7 @@ function launchRaceWithRoster(trackId, roster, localId) {
   const tidy = drawEverythingOnce(renderer, scene, camera);
   keepNewShaders();
   tidy();
+  net.stillHere();
 }
 
 function showResultsScreen(overrideSorted = null) {
@@ -1255,6 +1313,9 @@ function showResultsScreen(overrideSorted = null) {
   if (net.isHost() && !app.onlineResultsSent) {
     app.onlineResultsSent = true;
     net.broadcastRaceResults({
+      mode: app.mode,
+      gpRaceIndex: app.gpRaceIndex,
+      awards: awards.save(),
       gpPoints: app.gpPoints,
       gpStats: app.gpStats,
       results: sorted.map((r) => ({
@@ -1281,7 +1342,7 @@ function showResultsScreen(overrideSorted = null) {
   const assistsUsed = Boolean(app.smartSteer || input.getAutoAccel());
   let newRecord = false;
   let newBestLap = false;
-  if (localRacer && app.mode !== 'practice') {
+  if (localRacer && app.mode !== 'practice' && !app.hadHelp) {
     const nextRec = { ...prevRec, assistsUsed };
     if (localRacer.finished && localRacer.finishTime > 0 && (!prevRec.bestTime || localRacer.finishTime < prevRec.bestTime)) {
       nextRec.bestTime = localRacer.finishTime;
@@ -1338,7 +1399,7 @@ function showResultsScreen(overrideSorted = null) {
     }
   }
 
-  ui.renderResults({
+  app.resultsView = {
     trackName: app.activeTrack?.name || 'Circuit',
     speedClass: app.speedClass,
     racers: sorted,
@@ -1346,12 +1407,15 @@ function showResultsScreen(overrideSorted = null) {
     isGrandPrix: app.mode === 'gp',
     gpRaceIndex: app.gpRaceIndex,
     gpTotals: app.gpPoints,
-    canAdvance: !net.isGuest(),
-    isRoomHost: net.isHost(),
     newRecord,
     newBestLap,
     storyText,
-  });
+  };
+  renderResults();
+}
+
+function renderResults() {
+  ui.renderResults({ ...app.resultsView, canAdvance: !net.isGuest(), isRoomHost: net.isHost(), hostName: net.getHostName() });
 }
 
 /** The prize-giving, in seconds: who is announced and when they land on their block. */
@@ -1446,6 +1510,7 @@ function showPodiumCelebration(overrideStandings = null) {
   scene.background = new THREE.Color(0x0b142c);
   applyTrackEnvironment(TRACK_DEFINITIONS[2]);
 
+  app.podiumStandings = standings;
   app.ceremony = { t: 0, step: 0, standings };
   ui.renderCeremony(() => {
     if (app.ceremony && app.ceremony.t > 0.6) app.ceremony.t = CEREMONY_END;
@@ -1456,6 +1521,7 @@ function showPodiumCelebration(overrideStandings = null) {
 // Gameplay Event Audio, VFX & Action Toast Feedback
 // ---------------------------------------------------------------------------
 function handleGameplayEvents(events) {
+  if (net.isHost()) online.share(events);
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
     const isLocal = ev.racer?.id === app.localRacerId;
@@ -1467,13 +1533,15 @@ function handleGameplayEvents(events) {
       audio.playHop();
     } else if (ev.type === 'drift_tier' && isLocal) {
       audio.playDriftTier(ev.tier);
-      input.vibrate?.(10);
+      input.vibrate?.(6 + ev.tier * 4);
     } else if (ev.type === 'mini_turbo' && isLocal) {
       audio.playBoost(ev.tier);
+      input.vibrate?.(10 + ev.tier * 8);
       if (ev.tier === 3) showToast('⚡ ULTRA MINI-TURBO!', 1.35);
       else if (ev.tier === 2) showToast('🔥 SUPER MINI-TURBO!', 1.15);
     } else if (ev.type === 'boost_pad' && isLocal) {
       audio.playBoost(2);
+      input.vibrate?.(24);
     } else if (ev.type === 'ramp_launch' && isLocal) {
       audio.playHop();
     } else if (ev.type === 'trick' && isLocal) {
@@ -1481,6 +1549,7 @@ function handleGameplayEvents(events) {
       showToast('✨ STUNT TRICK!', 1.1);
     } else if (ev.type === 'trick_land' && isLocal) {
       audio.playBoost(2);
+      input.vibrate?.(26);
       showToast('🚀 TRICK BOOST!', 1.15);
     } else if (ev.type === 'mushroom_bounce' && isLocal) {
       if (audio.playMushroomBounce) audio.playMushroomBounce();
@@ -1525,6 +1594,7 @@ function handleGameplayEvents(events) {
       showToast('💨 SLIPSTREAM BOOST!', 1.3);
     } else if (ev.type === 'rocket_start' && isLocal) {
       if (audio.playRocketStart) audio.playRocketStart(ev.quality);
+      input.vibrate?.(ev.quality === 'perfect' ? 40 : 24);
       showToast(ev.quality === 'perfect' ? '🚀 PERFECT ROCKET START!' : '🔥 ROCKET START!', 1.6);
     } else if (ev.type === 'rocket_stall' && isLocal) {
       if (audio.playRocketStart) audio.playRocketStart('stall');
@@ -1534,20 +1604,25 @@ function handleGameplayEvents(events) {
       if (audio.playCoin) audio.playCoin(ev.coins);
     } else if (ev.type === 'shield_block' && isLocal) {
       if (audio.playShieldBlock) audio.playShieldBlock();
+      input.vibrate?.(20);
       chaseCam.addShake(0.25);
       showToast('🛡️ SHIELD BLOCKED!', 1.35);
     } else if (ev.type === 'wall_bounce' && isLocal) {
       audio.playWallBump();
+      app.vfx?.bump(ev.racer);
+      input.vibrate?.(16);
       chaseCam.addShake(0.26);
     } else if (ev.type === 'kart_bump') {
       if (ev.a?.id === app.localRacerId || ev.b?.id === app.localRacerId) {
         audio.playWallBump();
+        app.vfx?.bump(ev.a, ev.b);
+        input.vibrate?.(14);
         chaseCam.addShake(0.20);
       }
     } else if (ev.type === 'hit') {
       if (isLocal) {
         audio.playHit();
-        input.vibrate?.(32);
+        input.vibrate?.([45, 30, 70]);
         chaseCam.addShake(0.75);
       }
     } else if (ev.type === 'blueshell_impact') {
@@ -1630,16 +1705,14 @@ function handleGameplayEvents(events) {
       }
       app.bannerText = ev.finalLap ? 'FINAL LAP!' : `LAP ${ev.lap}!`;
       const lapStr = ev.lapTime > 0 ? `Lap Time ${formatRaceTime(ev.lapTime)}` : '';
-      app.bannerSub = ev.finalLap
-        ? `${lapStr ? `${lapStr} • ` : ''}Push for the finish!`
-        : lapStr;
+      app.bannerSub = lapStr;
       app.bannerTimer = 2.0;
     } else if (ev.type === 'finish' && isLocal) {
       const rank = ev.racer.rank || 1;
       audio.playFinish(rank <= 3);
       ui.slam('finish');
       chaseCam.addShake(0.4);
-      input.vibrate?.(60);
+      input.vibrate?.([60, 60, 60, 60, 140]);
       party.confetti(ev.racer.worldPos, rank <= 3 ? 150 : 70, 6);
       if (rank <= 3) party.fireworks(ev.racer.worldPos, 7 - rank, { gap: 0.4 });
       app.bannerText = `${formatOrdinal(rank).toUpperCase()} PLACE!`;
@@ -1658,115 +1731,6 @@ function handleGameplayEvents(events) {
 }
 
 // ---------------------------------------------------------------------------
-// PeerJS Host Snapshot Application (Guest Interpolation)
-// ---------------------------------------------------------------------------
-function applyHostSnapshot(snapshot) {
-  if (!snapshot?.racers) return;
-  if (typeof snapshot.lanternLayersLit === 'number' && app.activeTrack?.setLanternVisuals) {
-    app.activeTrack.lanternLayersLit = snapshot.lanternLayersLit;
-    app.activeTrack.setLanternVisuals(snapshot.lanternLayersLit);
-  }
-  if (typeof snapshot.graceRemaining === 'number' && snapshot.graceRemaining > 0 && app.bannerTimer <= 0) {
-    app.bannerSub = `Race ending in ${Math.ceil(snapshot.graceRemaining)}s`;
-  }
-  if (snapshot.items && app.itemManager) {
-    app.itemManager.applyNetState(snapshot.items);
-  }
-
-  snapshot.racers.forEach((nr) => {
-    const r = app.racers.find((x) => x.id === nr.id);
-    if (!r) return;
-
-    if (r.id === app.localRacerId) {
-      const prevRoulette = r.rouletteTimer || 0;
-      const nextRoulette = nr.rouletteTimer || 0;
-      if (prevRoulette <= 0 && nextRoulette > 0) {
-        audio.playItemPickup?.();
-      } else if (prevRoulette > 0 && nextRoulette <= 0) {
-        audio.playItemAward?.();
-      }
-      r.item = nr.item;
-      r.itemCharges = nr.itemCharges || 0;
-      r.trailedItem = nr.trailedItem || null;
-      r.incomingWarning = nr.incomingWarning || null;
-      r.coins = nr.coins ?? r.coins;
-      r.rouletteTimer = nextRoulette;
-      r.rouletteDisplay = nr.rouletteDisplay;
-      r.rank = nr.rank;
-      if (nr.spinTimer > r.spinTimer + 0.15) {
-        r.spinTimer = nr.spinTimer;
-        r.spinCause = nr.spinCause;
-        r.spinBy = nr.spinBy;
-        r.invulnTimer = nr.invulnTimer;
-        audio.playHit();
-        chaseCam.addShake(0.7);
-      }
-      if (nr.starTimer > r.starTimer + 0.25) {
-        r.starTimer = nr.starTimer;
-      }
-      if ((nr.sleighTimer || 0) > (r.sleighTimer || 0) + 0.4 && nr.sleighTimer > 3) {
-        startSleighRide(r);
-        r.sleighTimer = nr.sleighTimer;
-        audio.playSleigh();
-        showToast("🛷 SANTA'S SLEIGH!", 1.6);
-      }
-      if ((nr.shrinkTimer || 0) > (r.shrinkTimer || 0) + 0.4) {
-        r.shrinkTimer = nr.shrinkTimer;
-        audio.playBlizzard();
-        ui.flashBlizzard();
-        showToast('🌨️ BLIZZARD!', 1.6);
-      }
-    } else {
-      r._netTarget = nr;
-      r.item = nr.item;
-      r.itemCharges = nr.itemCharges || 0;
-      r.trailedItem = nr.trailedItem || null;
-      r.coins = nr.coins || 0;
-      r.rank = nr.rank;
-      r.lap = nr.lap;
-      r.checkpoint = nr.checkpoint;
-      r.totalProgress = nr.totalProgress;
-      r.finished = nr.finished === 1;
-      r.finishTime = nr.finishTime;
-      r.drifting = nr.drifting === 1;
-      r.driftDir = nr.driftDir;
-      r.driftTier = nr.driftTier;
-      r.boostTimer = nr.boostTimer;
-      r.boostTier = nr.boostTier;
-      r.starTimer = nr.starTimer;
-      r.spinTimer = nr.spinTimer;
-      r.spinCause = nr.spinCause;
-      r.spinBy = nr.spinBy;
-      r.invulnTimer = nr.invulnTimer;
-      r.sleighTimer = nr.sleighTimer || 0;
-      r.shrinkTimer = nr.shrinkTimer || 0;
-      r.trickActive = nr.trickActive === 1;
-      r.trickType = nr.trickType || 0;
-      r.trickProgress = nr.trickProgress || 0;
-      r.drafting = nr.drafting === 1;
-      r.smartSteer = nr.smartSteer === 1;
-      r.falling = nr.falling === 1;
-      r.respawnTimer = nr.respawnTimer || 0;
-      r.onWater = nr.onWater === 1;
-      r.steerInput = nr.steer;
-      r.speed = nr.speed;
-    }
-  });
-}
-
-function interpolateRemoteRacer(racer, target, dt) {
-  let dT = target.t - racer.t;
-  if (dT > 0.5) dT -= 1;
-  if (dT < -0.5) dT += 1;
-  const k = Math.min(1, dt * 14);
-  racer.t = wrapT(racer.t + dT * k);
-  racer.lat += (target.lat - racer.lat) * k;
-  racer.heading += (target.heading - racer.heading) * k;
-  racer.airY += ((target.airY ?? target.hopY ?? 0) - racer.airY) * k;
-  racer.hopY = racer.airY;
-}
-
-// ---------------------------------------------------------------------------
 // Main Game Loop (clamped dt)
 // ---------------------------------------------------------------------------
 let lastFrameTime = performance.now();
@@ -1780,6 +1744,7 @@ function tick(now) {
   const dt = Math.min(0.05, rawDt);
   smoothFps = smoothFps * 0.92 + Math.min(120, 1 / rawDt) * 0.08;
   lastFrameTime = now;
+  net.tick(rawDt);
   elapsed += dt;
   keepNewShaders();
   if (!app.paused || net.isOnline()) party.update(dt, (at) => audio.playFirework(Math.max(0.25, 1 - at.distanceTo(camera.position) / 160)));
@@ -1805,13 +1770,15 @@ function tick(now) {
       );
       if (app.menuStep === 'setup' && app.activeTrack) {
         chaseCam.updateTitlePreview(app.activeTrack, elapsed);
-      } else if (chaseCam.updateShowcaseCamera && viewport.width() > 900) {
+      } else if (chaseCam.updateShowcaseCamera && viewport.width() > viewport.height()) {
         // Offset framing slightly left so the hero kart shines cleanly on the right with full headroom!
         const offsetTarget = app.showcasePos.clone().add(new THREE.Vector3(-2.2, 0, 0));
         chaseCam.updateShowcaseCamera(offsetTarget, elapsed, 'desktop');
       } else if (chaseCam.updateShowcaseCamera && viewport.height() > viewport.width()) {
         // Portrait phone bottom-sheet layout: frame spinning 3D kart cleanly above the menu!
-        chaseCam.updateShowcaseCamera(app.showcasePos, elapsed, 'mobile-top');
+        // The racer screen covers more of the picture, so lift the kart clear of it
+        _stage.copy(app.showcasePos).y -= app.menuStep === 'driver' ? 0.85 : 0;
+        chaseCam.updateShowcaseCamera(_stage, elapsed, 'mobile-top');
       } else if (app.activeTrack) {
         chaseCam.updateTitlePreview(app.activeTrack, elapsed);
       }
@@ -1892,11 +1859,9 @@ function tick(now) {
         app.lastCountdownInt = countInt;
         app.bannerText = String(countInt);
         app.bannerSub =
-          countInt <= 2
-            ? input.getAutoAccel()
-              ? 'Hold DRIFT now for Rocket Start!'
-              : 'Hold GAS now for Rocket Start!'
-            : 'Get Ready!';
+          countInt <= 2 && !coach.isNew()
+            ? `Hold ${input.getAutoAccel() ? 'DRIFT' : 'GAS'} for a rocket start!`
+            : 'Get ready!';
         audio.playCountdown(countInt);
         if (app.activeTrack.setStartLights) {
           // 3 -> 1st red, 2 -> 2 reds, 1 -> 3 reds!
@@ -1966,21 +1931,6 @@ function tick(now) {
           app.ghostMesh.visible = app.ghostMesh.position.distanceTo(localRacer.worldPos) > 4.5;
         }
       }
-      // Contextual one-lesson-at-a-time prompts (dismissed on success!)
-      if (localRacer && !localRacer.finished) {
-        if (!app.lessons.drift && localRacer.drifting) {
-          app.lessons.drift = true;
-          saveLessons(app.lessons);
-        } else if (!app.lessons.release && localRacer.boostTier >= 1 && localRacer.boostTimer > 0 && app.lessons.drift) {
-          app.lessons.release = true;
-          saveLessons(app.lessons);
-        }
-        if (!app.lessons.drift && app.raceTime > 2.2 && app.raceTime < 6.5 && !app.toastText) {
-          showToast(input.isTouchDevice ? 'Tip: Hold DRIFT and turn!' : 'Tip: Hold DRIFT (Shift) and turn!', 1.2);
-        } else if (app.lessons.drift && !app.lessons.release && localRacer.driftTier >= 1 && !app.toastText) {
-          showToast('Tip: Release DRIFT for speed!', 0.9);
-        }
-      }
       if (app.bannerTimer > 0) {
         app.bannerTimer -= dt;
         if (app.bannerTimer <= 0) {
@@ -1990,20 +1940,19 @@ function tick(now) {
       }
     }
 
+    app.tip = localRacer && !inShow() ? coach.update(dt, localRacer, frameInput, raceActive) : '';
+
     // Local item trigger (Space/E/F/ITEM are dedicated exclusively to items — never dropped during jumps!)
-    let localUsedItem = false;
-    let localStopRoulette = false;
     if (raceActive && frameInput.itemJustPressed && localRacer && !localRacer.finished) {
       if (localRacer.rouletteTimer > 0 && localRacer.rouletteTimer < 1.45) {
         if (isAuthoritative && app.itemManager?.stopRouletteEarly) {
           app.itemManager.stopRouletteEarly(localRacer, allEvents);
         } else if (!isAuthoritative) {
-          localStopRoulette = true;
+          net.sendAction(true);
         }
       } else if (isAuthoritative) {
         if (app.itemManager) {
-          const used = app.itemManager.useItem(localRacer, allEvents);
-          localUsedItem = Boolean(used);
+          app.itemManager.useItem(localRacer, allEvents);
         } else if (localRacer.item === 'triple_cocoa' && (localRacer.itemCharges || 0) > 0 && (localRacer.cocoaUseCooldown || 0) <= 0) {
           // Time Trial built-in 3 Hot Cocoa charges (no item boxes or random attacks!)
           localRacer.itemCharges -= 1;
@@ -2011,14 +1960,8 @@ function tick(now) {
           if (localRacer.itemCharges <= 0) localRacer.item = null;
           applyBoost(localRacer, 1.1, 18.0, 2, true);
           allEvents.push({ type: 'item_use', item: 'triple_cocoa', racer: localRacer, chargesLeft: localRacer.itemCharges });
-          localUsedItem = true;
         }
-      } else if (localRacer.item && localRacer.rouletteTimer <= 0) {
-        localUsedItem = true;
-        if (localRacer.item === 'cocoa' || localRacer.item === 'triple_cocoa') {
-          app.itemManager.useItem(localRacer, allEvents);
-        }
-      }
+      } else online.useItem(localRacer, allEvents);
     }
 
     // Skid mark cadence (~25Hz when drifting on track)
@@ -2033,49 +1976,15 @@ function tick(now) {
       if (r.id === app.localRacerId) {
         let ctrl = frameInput;
         let spdMult = speedMultBase;
-        if (r.finished) {
+        if (r.finished || online.onAutopilot(frameInput, dt)) {
           const auto = computeAIInput(r, app.racers, app.activeTrack, app.itemManager, elapsed, dt, app.speedClass);
           ctrl = auto.input;
-          spdMult = 0.72 * speedMultBase;
+          spdMult = (r.finished ? 0.72 : 1) * speedMultBase;
         }
         const evs = stepKartPhysics(r, ctrl, app.activeTrack, dt, raceActive, app.raceTime, spdMult);
         allEvents.push(...evs);
       } else if (isAuthoritative) {
-        const gs = r.isRemote ? net.getGuestState(r.id) : null;
-        // A phone that locks or loses signal goes quiet long before the connection closes
-        r.lagging = r.isRemote && (gs ? now - gs.receivedAt > 4000 : app.raceTime > 4);
-        if (r.isRemote && !r.disconnected && !r.lagging) {
-          if (gs) {
-            interpolateRemoteRacer(r, gs, dt);
-            r.speed = gs.speed;
-            r.steerInput = gs.steer;
-            r.drifting = gs.drifting === 1;
-            r.driftDir = gs.driftDir;
-            r.driftTier = gs.driftTier;
-            r.trickActive = gs.trickActive === 1;
-            r.trickType = gs.trickType || 0;
-            r.trickProgress = gs.trickProgress || 0;
-            r.drafting = gs.drafting === 1;
-            r.smartSteer = gs.smartSteer === 1;
-            r.falling = gs.falling === 1;
-            r.respawnTimer = gs.respawnTimer || 0;
-            r.onWater = gs.onWater === 1;
-            r.lap = gs.lap;
-            r.checkpoint = gs.checkpoint;
-            r.totalProgress = gs.totalProgress;
-            if (gs.finished === 1 && !r.finished) {
-              r.finished = true;
-              r.finishTime = gs.finishTime || app.raceTime;
-              allEvents.push({ type: 'finish', racer: r });
-            }
-          }
-          if (r.spinTimer > 0) r.spinTimer = Math.max(0, r.spinTimer - dt);
-          if (r.invulnTimer > 0) r.invulnTimer = Math.max(0, r.invulnTimer - dt);
-          if (r.starTimer > 0) r.starTimer = Math.max(0, r.starTimer - dt);
-          if (r.sleighTimer > 0) r.sleighTimer = Math.max(0, r.sleighTimer - dt);
-          if (r.shrinkTimer > 0) r.shrinkTimer = Math.max(0, r.shrinkTimer - dt);
-          updateWorldPose(r, app.activeTrack);
-        } else {
+        if (!r.isRemote || !online.stepGuest(r, dt, allEvents)) {
           const aiOut = computeAIInput(r, app.racers, app.activeTrack, app.itemManager, elapsed, dt, app.speedClass);
           if (raceActive && aiOut.input.itemJustPressed) {
             app.itemManager.useItem(r, allEvents);
@@ -2092,10 +2001,7 @@ function tick(now) {
           allEvents.push(...evs);
         }
       } else {
-        if (r._netTarget) {
-          interpolateRemoteRacer(r, r._netTarget, dt);
-        }
-        updateWorldPose(r, app.activeTrack);
+        online.stepOther(r, dt);
       }
 
       // Stamp persistent drift tire skid marks on road
@@ -2157,8 +2063,10 @@ function tick(now) {
       updateRaceStandings(app.racers);
       if (localRacer && app.raceTime > 2.0 && !localRacer.finished) {
         if (app.lastLocalRank > 0 && localRacer.rank < app.lastLocalRank) {
-          audio.playOvertake?.();
-        }
+          audio.playOvertake(localRacer.rank);
+          app.vfx?.cheer(localRacer, localRacer.rank === 1);
+          input.vibrate?.(localRacer.rank === 1 ? [14, 50, 30] : 10);
+        } else if (app.lastLocalRank > 0 && localRacer.rank > app.lastLocalRank) audio.playOvertaken();
         app.lastLocalRank = localRacer.rank;
       }
     }
@@ -2167,6 +2075,8 @@ function tick(now) {
     if (raceActive && isAuthoritative && app.mode === 'gp') awards.watch(app.racers, dt);
     if (app.screen === 'race' && !app.paused) perf.frame(rawDt, app.activeTrack, camera.position);
     if (app.screen === 'race') banter.update(dt, app.raceTime, app.racers, localRacer);
+
+    app.vfx?.update(dt, app.racers, camera.position);
 
     // Incoming Threat Warning Siren Pulse
     if (localRacer?.incomingWarning && raceActive) {
@@ -2192,11 +2102,12 @@ function tick(now) {
       net.maybeSendHostSnapshot(now, app.racers, app.itemManager, {
         raceTime: app.raceTime,
         phase: app.screen,
-        lanternLayersLit: app.activeTrack?.lanternLayersLit || 0,
-        graceRemaining: app.onlineGraceTimer > 0 ? app.onlineGraceTimer : null,
+        countdown: app.countdownTimer,
+        lanterns: app.activeTrack?.lanternLayersLit || 0,
+        grace: app.onlineGraceTimer > 0 ? app.onlineGraceTimer : null,
       });
     } else if (net.isGuest()) {
-      net.maybeSendGuestState(now, localRacer, localUsedItem, localStopRoulette);
+      net.maybeSendGuestState(now, localRacer);
     }
 
     // Update Track Snow, Sun Shadows & Animated Pads/Ramps (interactive hazards use raceTime & active simDt!)
@@ -2221,12 +2132,12 @@ function tick(now) {
     }
 
     // Continuous Web Audio engine + drift hiss
-    audio.updateEngine(localRacer, raceActive);
+    audio.updateEngine(localRacer, raceActive, app.racers);
 
     // Online Family Room 30s grace period (ends early when all connected humans finish!)
     if (net.isHost() && app.onlineGraceTimer > 0) {
       app.onlineGraceTimer -= dt;
-      const connectedHumans = app.racers.filter((r) => r.isHuman && !r.disconnected && !r.lagging);
+      const connectedHumans = app.racers.filter((r) => r.isHuman && !r.cpu);
       const allDone = connectedHumans.every((r) => r.finished);
       if (allDone || app.onlineGraceTimer <= 0) {
         app.racers.forEach((r) => {
@@ -2266,6 +2177,8 @@ function tick(now) {
       bannerText: app.bannerText,
       bannerSub: app.bannerSub,
       toastText: app.toastText,
+      tip: app.tip,
+      kartAt: localRacer ? _kartAt.copy(localRacer.worldPos).project(camera) : null,
       itemUsePulse: app.itemUsePulse,
       itemFlashType: app.itemFlashType,
       mapEntities: app.itemManager?.getMinimapEntities ? app.itemManager.getMinimapEntities() : null,
@@ -2296,7 +2209,7 @@ window.addEventListener('keydown', (e) => {
     audio.playUiBack?.();
     refreshTitleUI();
   } else if (app.menuStep === 'setup') {
-    app.menuStep = 'driver';
+    app.menuStep = 'home';
     audio.playUiBack?.();
     refreshTitleUI();
   } else if (app.menuStep === 'driver') {
@@ -2330,7 +2243,14 @@ window.__WLC__ = {
   }),
 };
 
-if (app.prefillCode) {
+const seat = net.savedSeat();
+if (seat && (!app.prefillCode || app.prefillCode === seat.code)) {
+  // This page was reloaded in the middle of things: straight back to our own seat
+  app.prefillCode = seat.code;
+  loadPreviewTrack(app.selectedTrackId, false);
+  openLobbyScreen();
+  net.joinRoom(seat.code, app.profile, seat);
+} else if (app.prefillCode) {
   if (firstVisit) {
     // Straight from an invite link: choose a racer, then on to the room
     showTitleScreen();
@@ -2347,3 +2267,5 @@ if (app.prefillCode) {
 }
 
 requestAnimationFrame(tick);
+// Two frames in, the first picture is up and the loading screen can go
+requestAnimationFrame(() => requestAnimationFrame(() => ui.liftSplash()));

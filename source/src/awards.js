@@ -26,6 +26,11 @@ export function createAwards() {
       tally = {};
       seen.clear();
     },
+    // The host keeps count, so whoever takes over hosting needs the tally so far
+    save: () => tally,
+    load(saved) {
+      if (saved) tally = saved;
+    },
     watch(racers, dt) {
       for (const r of racers) {
         if (r.finished) continue;

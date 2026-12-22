@@ -122,9 +122,9 @@ function getSpeedClassTuning(speedClass) {
       trickBias: -0.15,
       driftThresholdMult: 1.18,
       reactionInterval: 0.30,
-      rubberFloor: 0.86,
-      rubberCeil: 1.05,
-      paceShift: -3.0,
+      rubberFloor: 0.76,
+      rubberCeil: 1.1,
+      paceShift: -1.2,
       bigTurboChance: 0.15,
       allowBrakeDrift: false,
     };
@@ -135,7 +135,7 @@ function getSpeedClassTuning(speedClass) {
       trickBias: 0.12,
       driftThresholdMult: 0.88,
       reactionInterval: 0.12,
-      rubberFloor: 0.95,
+      rubberFloor: 0.84,
       rubberCeil: 1.10,
       paceShift: 0.8,
       bigTurboChance: 0.7,
@@ -148,17 +148,23 @@ function getSpeedClassTuning(speedClass) {
     trickBias: 0.0,
     driftThresholdMult: 1.0,
     reactionInterval: 0.20,
-    rubberFloor: 0.90,
-    rubberCeil: 1.09,
+    rubberFloor: 0.80,
+    rubberCeil: 1.13,
     paceShift: 0,
     bigTurboChance: 0.4,
     allowBrakeDrift: false,
   };
 }
 
-// Where each CPU likes to sit, in seconds ahead of (+) or behind (-) the best human.
-// Spreading them out keeps rivals both in front and in the mirrors.
-const PACE_OFFSETS = [2.4, 1.3, 0.4, -0.6, -1.8, -3.2, -4.8];
+// Where each CPU likes to sit, in seconds ahead of (+) or behind (-) the human it is racing.
+// Spreading them out keeps rivals both in front and in the mirrors. They only partly give way, so
+// a slow driver still finds most of them in front and a quick one has to beat the first two.
+const PACE_OFFSETS = [0.9, -0.2, -1.1, -2.1, -3.2, -4.5, -6.0];
+const PACE_GIVE = 0.04; // change of speed for every second out of place
+// When the humans are spread out, the last three go back to keep the slowest one company
+const KEEP_COMPANY_FROM = 4;
+const COMPANY_OFFSETS = [-0.8, -2.4, -4.0]; // slow drivers find them about three seconds further up than this
+const COMPANY_GAP = 4; // seconds between first and last human
 
 const AI_STYLES = ['late_braker', 'collector', 'glider', 'drafter'];
 
@@ -520,6 +526,14 @@ export function computeAIInput(
       if (!inside && !(dStart > 0 && dStart < 0.05)) continue;
       if (!inside && !ai.splitCommitted) {
         ai.splitSide = Math.abs(racer.lat) > 2.5 ? Math.sign(racer.lat) : ai.laneBias >= 0 ? 1 : -1;
+        // Lights that take turns: go for the side that should be clear on arrival
+        const blocked = (sd) =>
+          (track.hazards || []).filter((hz) => {
+            const d = forwardDT(hz.t, racer.t);
+            const st = isInTRange(hz.t, sz.tStart, sz.tEnd) && d > 0 && hz.forecast?.((d * track.totalLength) / Math.max(40, racer.speed));
+            return st && st.active !== false && st.lat * sd > 0;
+          }).length;
+        if (blocked(ai.splitSide) > blocked(-ai.splitSide) + 1) ai.splitSide *= -1;
         ai.splitCommitted = true;
       }
       splitSide = inside && Math.abs(racer.lat) > 1 ? Math.sign(racer.lat) : ai.splitSide || 1;
@@ -606,11 +620,18 @@ export function computeAIInput(
   // Steering Controller (inverse of the steering and drift rates in physics.js)
   // -------------------------------------------------------------------------
   const latErr = targetLat - racer.lat;
-  const desiredHeading = THREE.MathUtils.clamp(
+  let desiredHeading = THREE.MathUtils.clamp(
     latErr * (racer.airborne ? 0.13 : 0.11),
     racer.airborne ? -0.72 : -0.62,
     racer.airborne ? 0.72 : 0.62
   );
+  if (splitSide !== 0) {
+    // Never swing towards the hole faster than there is room to turn back
+    const room = Math.max(0, racer.lat * splitSide - splitClear + 1.6);
+    const grip = Math.max(0.06, steerMaxRate(racer.speed) * 0.85 - racer.speed * currentCurve * splitSide);
+    const most = Math.sqrt((1.4 * grip * room) / Math.max(20, racer.speed));
+    if (desiredHeading * splitSide < -most) desiredHeading = -splitSide * most;
+  }
   const headingErr = desiredHeading - racer.heading;
   const curvatureAngVel = racer.speed * currentCurve * 0.96;
 
@@ -683,7 +704,8 @@ export function computeAIInput(
   const nearOpenEdge =
     (leftOpen && racer.lat < leftSafe + 0.6) || (rightOpen && racer.lat > rightSafe - 0.6);
   const sharpTurn = Math.abs(curveSignal) > curveEntryThreshold && racer.speed > 21;
-  const suppressDrift = aimingMushroom || navigatingGap || aimingCannon || avoidingPillar;
+  const nearHole = splitSide !== 0 && Math.sign(curveSignal) !== splitSide;
+  const suppressDrift = aimingMushroom || navigatingGap || aimingCannon || avoidingPillar || nearHole;
   const keepDrifting =
     racer.drifting &&
     !suppressDrift &&
@@ -805,23 +827,22 @@ export function computeAIInput(
   // -------------------------------------------------------------------------
   // Fun, Competitive Family Rubber-Banding + Gentle Speed-Class Skill Scaling
   // -------------------------------------------------------------------------
-  const humans = allRacers.filter((r) => r.isHuman);
+  let first = -Infinity;
+  let last = Infinity;
+  for (let i = 0; i < allRacers.length; i++) {
+    const r = allRacers[i];
+    if (!r.isHuman || r.disconnected || r.lagging) continue;
+    first = Math.max(first, r.totalProgress);
+    if (!r.finished) last = Math.min(last, r.totalProgress);
+  }
   let rubberMult = 1.0;
-  if (humans.length > 0 && !racer.finished) {
-    let bestHumanProgress = -999;
-    for (let i = 0; i < humans.length; i++) {
-      if (humans[i].totalProgress > bestHumanProgress) {
-        bestHumanProgress = humans[i].totalProgress;
-      }
-    }
-    const gapSec =
-      ((racer.totalProgress - bestHumanProgress) * track.totalLength) / PHYSICS.BASE_MAX_SPEED;
-    const want = (ai.paceOffset || 0) + tuning.paceShift;
-    rubberMult = THREE.MathUtils.clamp(
-      1 + (want - gapSec) * 0.025,
-      tuning.rubberFloor,
-      tuning.rubberCeil
-    );
+  if (first > -Infinity && !racer.finished) {
+    const toSeconds = track.totalLength / PHYSICS.BASE_MAX_SPEED;
+    const place = PACE_OFFSETS.indexOf(ai.paceOffset);
+    const company = place >= KEEP_COMPANY_FROM && last < Infinity && (first - last) * toSeconds > COMPANY_GAP;
+    const gapSec = (racer.totalProgress - (company ? last : first)) * toSeconds;
+    const want = (company ? COMPANY_OFFSETS[place - KEEP_COMPANY_FROM] : ai.paceOffset || 0) + tuning.paceShift;
+    rubberMult = THREE.MathUtils.clamp(1 + (want - gapSec) * PACE_GIVE, tuning.rubberFloor, tuning.rubberCeil);
   }
 
   const skillFactor = racer.finished ? 0.72 : ai.baseSkill * tuning.skillScale;

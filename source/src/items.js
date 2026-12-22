@@ -91,10 +91,9 @@ const _upAxis = new THREE.Vector3(0, 1, 0);
 const _tempPos = new THREE.Vector3();
 const _tempPos2 = new THREE.Vector3();
 const _tempVel = new THREE.Vector3();
-const _tempQuat = new THREE.Quaternion();
 const _tempColor = new THREE.Color();
-const _burstDummy = new THREE.Object3D();
-const _burstColor = new THREE.Color();
+const _carry = new THREE.Vector3();
+const _trailTurn = new THREE.Euler();
 
 function prepGeoForMerge(geo) {
   const g = geo.index ? geo.toNonIndexed() : geo.clone();
@@ -186,68 +185,6 @@ function evalRouletteTickIndex(rouletteTimer) {
 // ---------------------------------------------------------------------------
 // Shared Procedural Geometries & Canvas Textures (Zero External Assets!)
 // ---------------------------------------------------------------------------
-let _vfxGeos = null;
-function getVfxGeos() {
-  if (_vfxGeos) return _vfxGeos;
-
-  const shardOcta = new THREE.OctahedronGeometry(0.27, 0);
-  const shardTetra = new THREE.TetrahedronGeometry(0.32, 0);
-  const shardConfetti = new THREE.BoxGeometry(0.34, 0.055, 0.24);
-  const iceCrystal = new THREE.OctahedronGeometry(0.36, 0);
-  iceCrystal.scale(0.68, 1.45, 0.68);
-  const sparkleOcta = new THREE.OctahedronGeometry(0.18, 0);
-  const steamSphere = new THREE.SphereGeometry(0.38, 10, 8);
-  const ribbonBlade = new THREE.OctahedronGeometry(0.22, 0);
-  ribbonBlade.scale(0.65, 0.55, 1.9);
-
-  const ringOuter = new THREE.RingGeometry(0.74, 1.04, 32);
-  ringOuter.rotateX(-Math.PI / 2);
-  const ringInner = new THREE.RingGeometry(0.45, 0.68, 28);
-  ringInner.rotateX(-Math.PI / 2);
-
-  // 5-pointed flat starburst halo ring for Star activation
-  const starShape = new THREE.Shape();
-  for (let i = 0; i < 10; i++) {
-    const r = i % 2 === 0 ? 1.15 : 0.52;
-    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
-    if (i === 0) starShape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-    else starShape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-  }
-  starShape.closePath();
-  const starBurstGeo = new THREE.ShapeGeometry(starShape);
-  starBurstGeo.rotateX(-Math.PI / 2);
-
-  const domeOuter = new THREE.SphereGeometry(1, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.56);
-  const domeMid = new THREE.SphereGeometry(0.78, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.56);
-  const domeCore = new THREE.SphereGeometry(0.52, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58);
-  const pillarOuter = new THREE.CylinderGeometry(0.32, 0.56, 3.6, 18, 1, true);
-  pillarOuter.translate(0, 1.8, 0);
-  const pillarCore = new THREE.CylinderGeometry(0.14, 0.28, 3.9, 14, 1, true);
-  pillarCore.translate(0, 1.95, 0);
-  const pillarRing = new THREE.TorusGeometry(0.62, 0.065, 8, 24);
-  pillarRing.rotateX(Math.PI / 2);
-
-  _vfxGeos = {
-    shardOcta,
-    shardTetra,
-    shardConfetti,
-    iceCrystal,
-    sparkleOcta,
-    steamSphere,
-    ribbonBlade,
-    ringOuter,
-    ringInner,
-    starBurstGeo,
-    domeOuter,
-    domeMid,
-    domeCore,
-    pillarOuter,
-    pillarCore,
-    pillarRing,
-  };
-  return _vfxGeos;
-}
-
 // ---------------------------------------------------------------------------
 // Shared Star-Coin Geometry & Materials (100% Procedural)
 // ---------------------------------------------------------------------------
@@ -1180,113 +1117,10 @@ function makeBlueShellDangerRing() {
   return { group: root, spinOuter, spinInner, redMat, blueMat, fillMat };
 }
 
-function makeShockwaveDome(worldPos, upVec) {
-  const geos = getVfxGeos();
-  const g = new THREE.Group();
-  g.position.copy(worldPos);
-  if (upVec) {
-    g.quaternion.setFromUnitVectors(_upAxis, upVec);
-  }
-
-  const outerMat = new THREE.MeshBasicMaterial({
-    color: 0x2563eb,
-    transparent: true,
-    opacity: 0.72,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const midMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0.82,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const innerMat = new THREE.MeshBasicMaterial({
-    color: 0xfef9c3,
-    transparent: true,
-    opacity: 0.92,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: 0x7dd3fc,
-    transparent: true,
-    opacity: 0.95,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const goldRingMat = new THREE.MeshBasicMaterial({
-    color: 0xfacc15,
-    transparent: true,
-    opacity: 0.9,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const pillarOuterMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0.76,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const pillarCoreMat = new THREE.MeshBasicMaterial({
-    color: 0xfef08a,
-    transparent: true,
-    opacity: 0.92,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-
-  // Multi-layered 3D icy explosion domes
-  const outerDome = new THREE.Mesh(geos.domeOuter, outerMat);
-  const midDome = new THREE.Mesh(geos.domeMid, midMat);
-  const innerDome = new THREE.Mesh(geos.domeCore, innerMat);
-
-  // Ground double shockwave rings
-  const ring = new THREE.Mesh(geos.ringOuter, ringMat);
-  ring.position.y = 0.12;
-  const goldRing = new THREE.Mesh(geos.ringInner, goldRingMat);
-  goldRing.position.y = 0.16;
-
-  // Towering vertical blue-gold frost pillar + ascending frost halo rings
-  const pillarGroup = new THREE.Group();
-  const pillarOuter = new THREE.Mesh(geos.pillarOuter, pillarOuterMat);
-  const pillarCore = new THREE.Mesh(geos.pillarCore, pillarCoreMat);
-  const halo1 = new THREE.Mesh(geos.pillarRing, ringMat);
-  halo1.position.y = 0.75;
-  const halo2 = new THREE.Mesh(geos.pillarRing, goldRingMat);
-  halo2.position.y = 1.65;
-  halo2.scale.setScalar(0.8);
-  pillarGroup.add(pillarOuter, pillarCore, halo1, halo2);
-
-  g.add(outerDome, midDome, innerDome, ring, goldRing, pillarGroup);
-  return {
-    group: g,
-    pillarGroup,
-    halo1,
-    halo2,
-    outerMat,
-    midMat,
-    innerMat,
-    ringMat,
-    goldRingMat,
-    pillarOuterMat,
-    pillarCoreMat,
-  };
-}
-
 // ---------------------------------------------------------------------------
 // Item Manager
 // ---------------------------------------------------------------------------
-export function createItemManager(track, scene) {
+export function createItemManager(track, scene, vfx) {
   const group = new THREE.Group();
   scene.add(group);
 
@@ -1303,10 +1137,6 @@ export function createItemManager(track, scene) {
   const projectiles = [];  // Homing Snowballs
   const hazards = [];      // Bauble Traps
   const blueShells = [];   // Winged Sleigh Bell Shells
-  const bursts = [];       // Shatter / crystal / confetti / sparkle particle bursts
-  const shockwaves = [];   // Expanding icy-blue Blue Shell explosion domes + frost pillars
-  const vfxRings = [];     // Expanding 3D shockwave & starburst rings (box, cocoa, snowball, bauble, star)
-  const motes = [];        // Lightweight floating steam / ice-ribbon / star-rainbow / comet trail particles
 
   // 1. Spawn MK8 Prismatic Crystal Gift Boxes (incl. Golden Double-Prism Boxes) + Road Light Pool Decals
   (track.itemBoxSpawns || []).forEach((sp, idx) => {
@@ -1359,194 +1189,28 @@ export function createItemManager(track, scene) {
   });
 
   // -------------------------------------------------------------------------
-  // Unified Procedural 3D VFX Spawners (Shared Geometries, Clean Disposal)
+  // What each item looks like going off (drawn by the pools in vfx.js)
   // -------------------------------------------------------------------------
-  function spawnShockwaveRing(worldPos, upVec, opts = {}) {
-    const geos = getVfxGeos();
-    const g = new THREE.Group();
-    g.position.copy(worldPos);
-    if (upVec) {
-      g.quaternion.setFromUnitVectors(_upAxis, upVec);
+  // Item effects near a kart ride along with it (see vfx.js), or they are behind it at once
+  function carryFrom(worldPos, share) {
+    let near = null;
+    let best = 36;
+    for (const r of lastRacers) {
+      const d = r.worldPos.distanceToSquared(worldPos);
+      if (d < best) {
+        best = d;
+        near = r;
+      }
     }
-
-    const outerMat = new THREE.MeshBasicMaterial({
-      color: opts.color ?? 0xfacc15,
-      transparent: true,
-      opacity: opts.opacity ?? 0.92,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const innerMat = new THREE.MeshBasicMaterial({
-      color: opts.innerColor ?? 0xfef9c3,
-      transparent: true,
-      opacity: (opts.opacity ?? 0.92) * 0.85,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-
-    const outerGeo = opts.starburst ? geos.starBurstGeo : geos.ringOuter;
-    const outerMesh = new THREE.Mesh(outerGeo, outerMat);
-    const innerMesh = new THREE.Mesh(geos.ringInner, innerMat);
-    innerMesh.position.y = 0.04;
-    g.add(outerMesh, innerMesh);
-
-    const startScale = opts.startScale ?? 0.6;
-    g.scale.setScalar(startScale);
-    group.add(g);
-
-    vfxRings.push({
-      group: g,
-      mats: [outerMat, innerMat],
-      life: opts.duration ?? 0.45,
-      maxLife: opts.duration ?? 0.45,
-      startScale,
-      endScale: opts.endScale ?? 4.8,
-      baseOpacity: opts.opacity ?? 0.92,
-      spinSpeed: opts.spinSpeed ?? 2.2,
-      riseSpeed: opts.riseSpeed ?? 0.5,
-      up: upVec ? upVec.clone() : _upAxis.clone(),
-    });
-  }
-
-  function spawnBurst(worldPos, colorHex, count = 10, opts = {}) {
-    const geos = getVfxGeos();
-    const palette = Array.isArray(opts.palette) && opts.palette.length > 0 ? opts.palette : [colorHex];
-    const shape = opts.shape || 'octa';
-    const geoA =
-      shape === 'confetti'
-        ? geos.shardConfetti
-        : shape === 'ice'
-          ? geos.iceCrystal
-          : shape === 'sparkle'
-            ? geos.sparkleOcta
-            : geos.shardOcta;
-
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 1,
-      blending: opts.additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-      depthWrite: !opts.additive,
-    });
-
-    const instMesh = new THREE.InstancedMesh(geoA, mat, count);
-    instMesh.frustumCulled = false;
-
-    const minSpeed = opts.minSpeed ?? 6;
-    const maxSpeed = opts.maxSpeed ?? 13;
-    const minVy = opts.minVy ?? 4;
-    const maxVy = opts.maxVy ?? 11;
-    const gravity = opts.gravity ?? 19;
-    const duration = opts.duration ?? 0.58;
-    const scaleMin = opts.scaleMin ?? 0.75;
-    const scaleMax = opts.scaleMax ?? 1.25;
-    const drag = opts.drag ?? 0;
-
-    const parts = [];
-    for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
-      const spd = minSpeed + Math.random() * (maxSpeed - minSpeed);
-      const sc = scaleMin + Math.random() * (scaleMax - scaleMin);
-      const rx0 = Math.random() * 6;
-      const ry0 = Math.random() * 6;
-      const rz0 = Math.random() * 6;
-      parts.push({
-        x: worldPos.x,
-        y: worldPos.y,
-        z: worldPos.z,
-        vx: Math.cos(a) * spd,
-        vy: minVy + Math.random() * (maxVy - minVy),
-        vz: Math.sin(a) * spd,
-        rx: rx0,
-        ry: ry0,
-        rz: rz0,
-        rvx: (Math.random() - 0.5) * 16,
-        rvy: (Math.random() - 0.5) * 16,
-        rvz: (Math.random() - 0.5) * 14,
-        baseScale: sc,
-      });
-      _burstDummy.position.copy(worldPos);
-      _burstDummy.rotation.set(rx0, ry0, rz0);
-      _burstDummy.scale.setScalar(sc);
-      _burstDummy.updateMatrix();
-      instMesh.setMatrixAt(i, _burstDummy.matrix);
-      _burstColor.set(palette[i % palette.length]);
-      instMesh.setColorAt(i, _burstColor);
-    }
-    instMesh.instanceMatrix.needsUpdate = true;
-    if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
-
-    group.add(instMesh);
-    bursts.push({
-      instMesh,
-      mat,
-      parts,
-      gravity,
-      drag,
-      life: duration,
-      maxLife: duration,
-    });
-  }
-
-  function spawnMote(worldPos, velVec, colorHex, opts = {}) {
-    // Cap concurrent trail motes for silky 60fps even with 8 karts + shells + stars!
-    if (motes.length >= 160) {
-      const oldest = motes.shift();
-      group.remove(oldest.mesh);
-      oldest.mat.dispose();
-    }
-
-    const geos = getVfxGeos();
-    const kind = opts.kind || 'sparkle';
-    const geo =
-      kind === 'steam'
-        ? geos.steamSphere
-        : kind === 'ribbon'
-          ? geos.ribbonBlade
-          : geos.sparkleOcta;
-
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: opts.opacity ?? 0.9,
-      blending: opts.additive !== false ? THREE.AdditiveBlending : THREE.NormalBlending,
-      depthWrite: false,
-    });
-
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.copy(worldPos);
-    const startScale = opts.startScale ?? 0.8;
-    mesh.scale.setScalar(startScale);
-    if (opts.quat) {
-      mesh.quaternion.copy(opts.quat);
-    } else {
-      mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
-    }
-    group.add(mesh);
-
-    motes.push({
-      mesh,
-      mat,
-      vx: velVec.x,
-      vy: velVec.y,
-      vz: velVec.z,
-      gravity: opts.gravity ?? 0,
-      drag: opts.drag ?? 1.5,
-      spin: opts.spin ?? 6.5,
-      startScale,
-      endScale: opts.endScale ?? 0.08,
-      baseOpacity: opts.opacity ?? 0.9,
-      life: opts.life ?? 0.42,
-      maxLife: opts.life ?? 0.42,
-    });
+    return near ? _carry.copy(vfx.velocity(near)).multiplyScalar(share) : null;
   }
 
   function spawnBoxShatterVFX(worldPos, upVec) {
+    const carry = carryFrom(worldPos, 0.85);
     // 16 glittering spinning prismatic crystal & metallic gold shards flying outward with gravity
-    spawnBurst(worldPos, 0xfacc15, 16, {
-      shape: 'crystal',
+    vfx.burst(worldPos, 0xfacc15, 16, {
+      carry,
+      shape: 'shard',
       palette: [0xfacc15, 0x38bdf8, 0xf43f5e, 0xe879f9, 0x4ade80, 0xffffff],
       minSpeed: 7.5,
       maxSpeed: 16.5,
@@ -1559,7 +1223,8 @@ export function createItemManager(track, scene) {
     });
 
     // Expanding golden shockwave ring
-    spawnShockwaveRing(worldPos, upVec, {
+    vfx.ring(worldPos, upVec, {
+      carry,
       color: 0xfacc15,
       innerColor: 0xffffff,
       startScale: 0.7,
@@ -1570,10 +1235,10 @@ export function createItemManager(track, scene) {
     });
 
     // Upward glittering rainbow/gold sparkles
-    spawnBurst(worldPos, 0xfef9c3, 10, {
-      shape: 'sparkle',
+    vfx.burst(worldPos, 0xfef9c3, 10, {
+      carry,
+      shape: 'spark',
       palette: [0xffffff, 0xfef08a, 0x7dd3fc, 0xf5d0fe],
-      additive: true,
       minSpeed: 1.8,
       maxSpeed: 5.5,
       minVy: 6.5,
@@ -1587,55 +1252,18 @@ export function createItemManager(track, scene) {
   }
 
   function spawnCocoaBoostVFX(racer) {
+    const carry = carryFrom(racer.worldPos, 0.97);
     const s = sampleTrack(track, racer.t, _sample);
     const pos = _tempPos.copy(s.pos).addScaledVector(s.right, racer.lat).addScaledVector(s.up, 0.55 + (racer.airY || 0));
 
-    // 3D Expanding Warm-Amber/Gold Boost Shockwave Ring around kart!
-    spawnShockwaveRing(pos, s.up, {
-      color: 0xf59e0b,
-      innerColor: 0xfef08a,
-      startScale: 1.0,
-      endScale: 5.8,
-      duration: 0.46,
-      opacity: 0.94,
-      spinSpeed: 4.2,
-      riseSpeed: 0.6,
-    });
-
-    // Rising creamy cocoa steam puff burst!
-    const steamPalette = [0xfff7ed, 0xfde68a, 0xfed7aa, 0xfb923c];
-    for (let i = 0; i < 12; i++) {
-      const ang = (i / 12) * Math.PI * 2 + Math.random() * 0.35;
-      const rad = 0.7 + Math.random() * 0.95;
-      const spawnP = _tempPos2
-        .copy(pos)
-        .addScaledVector(s.right, Math.cos(ang) * rad)
-        .addScaledVector(s.tangent, Math.sin(ang) * rad - 0.5)
-        .addScaledVector(s.up, 0.25 + Math.random() * 0.5);
-
-      const vel = _tempVel.set(
-        Math.cos(ang) * (1.8 + Math.random() * 2.2) - s.tangent.x * 3.5,
-        3.6 + Math.random() * 3.8,
-        Math.sin(ang) * (1.8 + Math.random() * 2.2) - s.tangent.z * 3.5
-      );
-      spawnMote(spawnP, vel, steamPalette[i % steamPalette.length], {
-        kind: 'steam',
-        additive: false,
-        opacity: 0.72,
-        startScale: 0.45 + Math.random() * 0.25,
-        endScale: 1.35 + Math.random() * 0.4,
-        life: 0.52 + Math.random() * 0.18,
-        drag: 2.2,
-        gravity: -1.8, // gentle buoyant rise
-        spin: 2.5,
-      });
-    }
+    // vfx.js adds the ring that every boost gets
+    vfx.steam(racer);
 
     // Crisp warm golden sparks
-    spawnBurst(pos, 0xfb923c, 10, {
-      shape: 'sparkle',
+    vfx.burst(pos, 0xfb923c, 10, {
+      carry,
+      shape: 'spark',
       palette: [0xfef08a, 0xfb923c, 0xffffff],
-      additive: true,
       minSpeed: 4.5,
       maxSpeed: 10.0,
       minVy: 2.5,
@@ -1646,37 +1274,40 @@ export function createItemManager(track, scene) {
   }
 
   function spawnStarActivateVFX(racer) {
+    const carry = carryFrom(racer.worldPos, 0.97);
     const s = sampleTrack(track, racer.t, _sample);
     const pos = _tempPos.copy(s.pos).addScaledVector(s.right, racer.lat).addScaledVector(s.up, 0.85 + (racer.airY || 0));
 
     // Golden starburst ring + outer rainbow halo ring!
-    spawnShockwaveRing(pos, s.up, {
+    vfx.ring(pos, s.up, {
+      carry,
       starburst: true,
       color: 0xfacc15,
       innerColor: 0xffffff,
       startScale: 0.9,
-      endScale: 6.4,
-      duration: 0.56,
-      opacity: 0.96,
+      endScale: 2.5,
+      duration: 0.4,
+      opacity: 0.7,
       spinSpeed: 5.5,
       riseSpeed: 1.1,
     });
-    spawnShockwaveRing(pos, s.up, {
+    vfx.ring(pos, s.up, {
+      carry,
       color: 0xfef08a,
       innerColor: 0x38bdf8,
       startScale: 1.1,
-      endScale: 7.0,
-      duration: 0.5,
-      opacity: 0.82,
+      endScale: 3.3,
+      duration: 0.4,
+      opacity: 0.6,
       spinSpeed: -3.5,
       riseSpeed: 0.5,
     });
 
     // Radiant golden & rainbow sparkles bursting around the kart
-    spawnBurst(pos, 0xfacc15, 18, {
-      shape: 'sparkle',
+    vfx.burst(pos, 0xfacc15, 18, {
+      carry,
+      shape: 'spark',
       palette: [0xfacc15, 0xffffff, 0xf43f5e, 0x38bdf8, 0x4ade80, 0xe879f9],
-      additive: true,
       minSpeed: 5.5,
       maxSpeed: 14.5,
       minVy: 4.5,
@@ -1690,8 +1321,10 @@ export function createItemManager(track, scene) {
   }
 
   function spawnSnowballHitVFX(worldPos, upVec, isShieldBlock = false) {
+    const carry = carryFrom(worldPos, 0.5);
     if (isShieldBlock) {
-      spawnShockwaveRing(worldPos, upVec, {
+      vfx.ring(worldPos, upVec, {
+        carry,
         color: 0xfef08a,
         innerColor: 0x38bdf8,
         startScale: 0.6,
@@ -1699,7 +1332,8 @@ export function createItemManager(track, scene) {
         duration: 0.42,
         spinSpeed: 5.0,
       });
-      spawnBurst(worldPos, 0xfef08a, 18, {
+      vfx.burst(worldPos, 0xfef08a, 18, {
+        carry,
         shape: 'ice',
         palette: [0xfef08a, 0x38bdf8, 0xffffff, 0xfacc15],
         minSpeed: 6.5,
@@ -1711,7 +1345,8 @@ export function createItemManager(track, scene) {
       });
     } else {
       // Expanding 3D icy shockwave ring + 18 frost shards!
-      spawnShockwaveRing(worldPos, upVec, {
+      vfx.ring(worldPos, upVec, {
+        carry,
         color: 0x38bdf8,
         innerColor: 0xe0f2fe,
         startScale: 0.7,
@@ -1720,7 +1355,8 @@ export function createItemManager(track, scene) {
         opacity: 0.95,
         spinSpeed: 3.6,
       });
-      spawnBurst(worldPos, 0x38bdf8, 18, {
+      vfx.burst(worldPos, 0x38bdf8, 18, {
+        carry,
         shape: 'ice',
         palette: [0x38bdf8, 0xe0f2fe, 0x7dd3fc, 0xffffff, 0x0ea5e9],
         minSpeed: 7.0,
@@ -1736,14 +1372,16 @@ export function createItemManager(track, scene) {
   }
 
   function spawnBaubleHitVFX(worldPos, upVec, colorIdx = 0) {
+    const carry = carryFrom(worldPos, 0.5);
     if (isCloud(colorIdx)) {
-      spawnShockwaveRing(worldPos, upVec, { color: 0xa3e635, innerColor: 0x4d7c0f, startScale: 0.6, endScale: 5.0, duration: 0.6, opacity: 0.8, spinSpeed: 1.5 });
-      spawnBurst(worldPos, 0x9bdc3a, 14, { palette: [0x9bdc3a, 0x65a30d, 0xd9f99d], minSpeed: 2.5, maxSpeed: 7, minVy: 2, maxVy: 6, gravity: 3, drag: 2.2, duration: 0.95, scaleMin: 1.2, scaleMax: 2.6 });
+      vfx.ring(worldPos, upVec, { carry, color: 0xa3e635, innerColor: 0x4d7c0f, startScale: 0.6, endScale: 5.0, duration: 0.6, opacity: 0.8, spinSpeed: 1.5 });
+      vfx.burst(worldPos, 0x9bdc3a, 14, { carry, palette: [0x9bdc3a, 0x65a30d, 0xd9f99d], minSpeed: 2.5, maxSpeed: 7, minVy: 2, maxVy: 6, gravity: 3, drag: 2.2, duration: 0.95, scaleMin: 1.2, scaleMax: 2.6 });
       return;
     }
     const pal = BAUBLE_PALETTE[((colorIdx % BAUBLE_PALETTE.length) + BAUBLE_PALETTE.length) % BAUBLE_PALETTE.length];
     // Expanding festive shockwave ring
-    spawnShockwaveRing(worldPos, upVec, {
+    vfx.ring(worldPos, upVec, {
+      carry,
       color: pal.ring,
       innerColor: 0xfacc15,
       startScale: 0.7,
@@ -1753,8 +1391,9 @@ export function createItemManager(track, scene) {
       spinSpeed: 4.0,
     });
     // 18 shiny metallic glitter confetti shards!
-    spawnBurst(worldPos, pal.color, 18, {
-      shape: 'confetti',
+    vfx.burst(worldPos, pal.color, 18, {
+      carry,
+      shape: 'paper',
       palette: [pal.color, 0xfacc15, 0xfef08a, 0xffffff, 0xe879f9, 0x34d399],
       minSpeed: 6.5,
       maxSpeed: 15.0,
@@ -1769,17 +1408,10 @@ export function createItemManager(track, scene) {
   }
 
   function spawnShockwave(worldPos, upVec) {
-    const sw = makeShockwaveDome(worldPos, upVec);
-    sw.group.scale.setScalar(0.65);
-    group.add(sw.group);
-    shockwaves.push({
-      ...sw,
-      life: 0.92,
-      maxLife: 0.92,
-    });
+    vfx.dome(worldPos, upVec);
 
-    // Huge ground shockwave ring across the track!
-    spawnShockwaveRing(worldPos, upVec, {
+    // A ring right across the road
+    vfx.ring(worldPos, upVec, {
       color: 0x38bdf8,
       innerColor: 0xfacc15,
       startScale: 1.2,
@@ -1791,7 +1423,7 @@ export function createItemManager(track, scene) {
     });
 
     // 24 flying ice crystals blasting outward & skyward!
-    spawnBurst(worldPos, 0x38bdf8, 24, {
+    vfx.burst(worldPos, 0x38bdf8, 24, {
       shape: 'ice',
       palette: [0x38bdf8, 0x2563eb, 0xe0f2fe, 0xfacc15, 0xffffff],
       minSpeed: 9.0,
@@ -2266,7 +1898,7 @@ export function createItemManager(track, scene) {
           coin.respawnTimer = 8.0;
           coin.mesh.visible = false;
           racer.coins = Math.min(10, (racer.coins || 0) + 1);
-          spawnBurst(coin.mesh.position, 0xfacc15, 8);
+          vfx.coin(coin.mesh.position, racer);
           events.push({ type: 'coin', racer, coins: racer.coins });
           break;
         }
@@ -2301,7 +1933,7 @@ export function createItemManager(track, scene) {
           if (dT > 0.5) dT = 1 - dT;
           if (dT < coinLenT && Math.abs(racer.lat - dc.lat) < 1.85) {
             racer.coins = Math.min(10, (racer.coins || 0) + 1);
-            spawnBurst(dc.mesh.position, 0xfacc15, 8);
+            vfx.coin(dc.mesh.position, racer);
             events.push({ type: 'coin', racer, coins: racer.coins });
             collected = true;
             break;
@@ -2374,10 +2006,8 @@ export function createItemManager(track, scene) {
               1.6 + Math.random() * 2.6,
               (Math.random() - 0.5) * 2.4 - s.tangent.z * 2.5
             );
-            spawnMote(spawnP, vel, hex, {
-              kind: 'sparkle',
-              additive: true,
-              opacity: 0.95,
+            vfx.mote(spawnP, vel, hex, {
+              kind: 'spark',
               startScale: 0.9 + Math.random() * 0.65,
               endScale: 0.06,
               life: 0.52 + Math.random() * 0.2,
@@ -2443,7 +2073,6 @@ export function createItemManager(track, scene) {
         p.trailAccum = 0;
         _negTan.copy(s.tangent).negate();
         _basisMat.makeBasis(s.right, s.up, _negTan);
-        const trailQuat = _tempQuat.setFromRotationMatrix(_basisMat);
         const trailP = _tempPos
           .copy(p.mesh.position)
           .addScaledVector(s.right, (Math.random() - 0.5) * 0.45)
@@ -2453,11 +2082,9 @@ export function createItemManager(track, scene) {
           0.6 + Math.random() * 1.4,
           -s.tangent.z * 6 + (Math.random() - 0.5) * 2.0
         );
-        spawnMote(trailP, vel, Math.random() < 0.55 ? 0x38bdf8 : 0xe0f2fe, {
-          kind: 'ribbon',
-          quat: trailQuat,
-          additive: true,
-          opacity: 0.88,
+        vfx.mote(trailP, vel, Math.random() < 0.55 ? 0x38bdf8 : 0xe0f2fe, {
+          kind: 'streak',
+          still: _trailTurn.setFromRotationMatrix(_basisMat),
           startScale: 0.95,
           endScale: 0.08,
           life: 0.34,
@@ -2765,10 +2392,8 @@ export function createItemManager(track, scene) {
               (Math.random() - 0.35) * 2.4,
               -sTrail.tangent.z * 7.5 + (Math.random() - 0.5) * 3.0
             );
-            spawnMote(pOff, vel, cometColors[Math.floor(Math.random() * cometColors.length)], {
-              kind: k === 0 ? 'ribbon' : 'sparkle',
-              additive: true,
-              opacity: 0.92,
+            vfx.mote(pOff, vel, cometColors[Math.floor(Math.random() * cometColors.length)], {
+              kind: k === 0 ? 'streak' : 'spark',
               startScale: k === 0 ? 1.25 : 0.85,
               endScale: 0.08,
               life: 0.42,
@@ -2782,128 +2407,6 @@ export function createItemManager(track, scene) {
       if (exploded || bs.life <= 0) {
         removeBlueShellAt(i);
       }
-    }
-
-    // 7. Step Multi-Layered Icy Blue Shell Explosion Domes + Vertical Frost Pillars
-    for (let i = shockwaves.length - 1; i >= 0; i--) {
-      const sw = shockwaves[i];
-      sw.life -= dt;
-      if (sw.life <= 0) {
-        group.remove(sw.group);
-        sw.outerMat.dispose();
-        sw.midMat.dispose();
-        sw.innerMat.dispose();
-        sw.ringMat.dispose();
-        sw.goldRingMat.dispose();
-        sw.pillarOuterMat.dispose();
-        sw.pillarCoreMat.dispose();
-        shockwaves.splice(i, 1);
-        continue;
-      }
-      const p = 1 - sw.life / sw.maxLife;
-      const eased = 1 - Math.pow(1 - p, 2.5);
-      const scale = 0.7 + eased * 9.5;
-      sw.group.scale.setScalar(scale);
-
-      // Towering frost pillar stretches dramatically upward & spins!
-      sw.pillarGroup.scale.set(
-        Math.max(0.18, 1.0 - p * 0.65),
-        0.55 + Math.sin(Math.min(1, p * 1.45) * Math.PI * 0.5) * 1.35,
-        Math.max(0.18, 1.0 - p * 0.65)
-      );
-      sw.pillarGroup.rotation.y += dt * 5.2;
-      sw.halo1.position.y = 0.4 + p * 2.6;
-      sw.halo2.position.y = 0.9 + p * 2.9;
-
-      const fade = Math.max(0, 1 - p * p);
-      sw.outerMat.opacity = 0.72 * fade;
-      sw.midMat.opacity = 0.82 * Math.max(0, 1 - p * 1.15);
-      sw.innerMat.opacity = 0.92 * Math.max(0, 1 - p * 1.55);
-      sw.ringMat.opacity = 0.94 * fade;
-      sw.goldRingMat.opacity = 0.88 * Math.max(0, 1 - p * 1.25);
-      sw.pillarOuterMat.opacity = 0.76 * fade;
-      sw.pillarCoreMat.opacity = 0.92 * Math.max(0, 1 - p * 1.3);
-    }
-
-    // 8. Step 3D Expanding Shockwave & Starburst Rings
-    for (let i = vfxRings.length - 1; i >= 0; i--) {
-      const r = vfxRings[i];
-      r.life -= dt;
-      if (r.life <= 0) {
-        group.remove(r.group);
-        r.mats.forEach((m) => m.dispose());
-        vfxRings.splice(i, 1);
-        continue;
-      }
-      const p = 1 - r.life / r.maxLife;
-      const eased = 1 - Math.pow(1 - p, 2.4);
-      const sc = r.startScale + (r.endScale - r.startScale) * eased;
-      r.group.scale.setScalar(sc);
-      r.group.rotateY(r.spinSpeed * dt);
-      r.group.position.addScaledVector(r.up, r.riseSpeed * dt);
-      const fade = Math.max(0, 1 - p * p);
-      r.mats[0].opacity = r.baseOpacity * fade;
-      r.mats[1].opacity = r.baseOpacity * 0.85 * Math.max(0, 1 - p * 1.35);
-    }
-
-    // 9. Step Shatter / Crystal / Confetti / Sparkle InstancedMesh Particle Bursts
-    for (let i = bursts.length - 1; i >= 0; i--) {
-      const b = bursts[i];
-      b.life -= dt;
-      if (b.life <= 0) {
-        group.remove(b.instMesh);
-        b.mat.dispose();
-        bursts.splice(i, 1);
-        continue;
-      }
-      const ratio = b.life / b.maxLife;
-      b.mat.opacity = Math.min(1, ratio * 1.35);
-      const damp = b.drag > 0 ? Math.max(0, 1 - b.drag * dt) : 1;
-      for (let j = 0; j < b.parts.length; j++) {
-        const pt = b.parts[j];
-        pt.vy -= b.gravity * dt;
-        pt.vx *= damp;
-        pt.vz *= damp;
-        pt.x += pt.vx * dt;
-        pt.y += pt.vy * dt;
-        pt.z += pt.vz * dt;
-        pt.rx += pt.rvx * dt;
-        pt.ry += pt.rvy * dt;
-        pt.rz += pt.rvz * dt;
-        _burstDummy.position.set(pt.x, pt.y, pt.z);
-        _burstDummy.rotation.set(pt.rx, pt.ry, pt.rz);
-        _burstDummy.scale.setScalar(pt.baseScale * (0.35 + 0.65 * ratio));
-        _burstDummy.updateMatrix();
-        b.instMesh.setMatrixAt(j, _burstDummy.matrix);
-      }
-      b.instMesh.instanceMatrix.needsUpdate = true;
-    }
-
-    // 10. Step Lightweight Floating Steam / Ribbon / Star / Comet Motes
-    for (let i = motes.length - 1; i >= 0; i--) {
-      const m = motes[i];
-      m.life -= dt;
-      if (m.life <= 0) {
-        group.remove(m.mesh);
-        m.mat.dispose();
-        motes.splice(i, 1);
-        continue;
-      }
-      const p = 1 - m.life / m.maxLife;
-      const damp = Math.max(0, 1 - m.drag * dt);
-      m.vx *= damp;
-      m.vz *= damp;
-      m.vy -= m.gravity * dt;
-      m.mesh.position.x += m.vx * dt;
-      m.mesh.position.y += m.vy * dt;
-      m.mesh.position.z += m.vz * dt;
-      if (m.spin !== 0) {
-        m.mesh.rotation.x += m.spin * dt;
-        m.mesh.rotation.y += m.spin * 0.8 * dt;
-      }
-      const sc = m.startScale + (m.endScale - m.startScale) * p;
-      m.mesh.scale.setScalar(Math.max(0.01, sc));
-      m.mat.opacity = m.baseOpacity * Math.max(0, 1 - p * p);
     }
 
     return events;
@@ -2948,45 +2451,12 @@ export function createItemManager(track, scene) {
     };
   }
 
-  function getNetState() {
-    return {
-      boxes: boxes.map((b) => (b.active ? 1 : 0)),
-      coins: coins.map((c) => (c.active ? 1 : 0)),
-      projectiles: projectiles.map((p) => ({
-        id: p.id,
-        t: p.t,
-        lat: p.lat,
-        ownerId: p.ownerId,
-        targetId: p.targetId || null,
-      })),
-      hazards: hazards.map((h) => ({
-        id: h.id,
-        t: h.t,
-        lat: h.lat,
-        ownerId: h.ownerId,
-        colorIdx: h.colorIdx || 0,
-      })),
-      blueShells: blueShells.map((bs) => ({
-        id: bs.id,
-        ownerId: bs.ownerId,
-        targetId: bs.targetId,
-        t: bs.t,
-        lat: bs.lat,
-        state: bs.state,
-        circleTimer: bs.circleTimer,
-      })),
-      droppedCoins: droppedCoins.map((dc) => ({
-        id: dc.id,
-        ownerId: dc.ownerId,
-        t: dc.t,
-        lat: dc.lat,
-        life: dc.life,
-      })),
-    };
-  }
-
-  function applyNetState(netItems) {
+  /** What the host sees on the road. `age` is how old the news is, so moving things can be carried on to now. */
+  function applyNetState(netItems, age = 0) {
     if (!netItems) return;
+    // If we ever take over as host, new things must not reuse these numbers
+    const known = (id) => (nextEntityId = Math.max(nextEntityId, id + 1));
+    const moveOn = (o, speed) => (o.t = wrapT(o.t + (speed * age) / track.totalLength));
 
     if (netItems.boxes) {
       netItems.boxes.forEach((flag, idx) => {
@@ -3000,6 +2470,8 @@ export function createItemManager(track, scene) {
           box.mesh.scale.setScalar(0.01);
           box.decal.scale.setScalar(0.05);
         }
+        // Off until the host says so, not until our own timer runs out
+        if (!nextActive) box.respawnTimer = Math.max(box.active ? 3.5 : 1, box.respawnTimer);
         box.active = nextActive;
         box.mesh.visible = nextActive;
         box.decal.visible = nextActive;
@@ -3009,6 +2481,7 @@ export function createItemManager(track, scene) {
     if (netItems.coins) {
       netItems.coins.forEach((flag, idx) => {
         if (coins[idx]) {
+          if (flag !== 1) coins[idx].respawnTimer = Math.max(coins[idx].active ? 8 : 1, coins[idx].respawnTimer);
           coins[idx].active = flag === 1;
           coins[idx].mesh.visible = flag === 1;
         }
@@ -3020,6 +2493,8 @@ export function createItemManager(track, scene) {
       const seen = new Set();
       netItems.projectiles.forEach((np) => {
         seen.add(np.id);
+        known(np.id);
+        moveOn(np, 88);
         let p = projectiles.find((x) => x.id === np.id);
         if (!p) {
           const mesh = makeSnowballMesh();
@@ -3034,8 +2509,8 @@ export function createItemManager(track, scene) {
             targetId: np.targetId || null,
             t: np.t,
             lat: np.lat,
-            speed: 86,
-            life: 4,
+            speed: 88,
+            life: 3,
             trailAccum: 0,
             mesh,
             reticle,
@@ -3061,6 +2536,7 @@ export function createItemManager(track, scene) {
       const seen = new Set();
       netItems.hazards.forEach((nh) => {
         seen.add(nh.id);
+        known(nh.id);
         let h = hazards.find((x) => x.id === nh.id);
         if (!h) {
           const colorIdx = typeof nh.colorIdx === 'number' ? nh.colorIdx : nh.id % BAUBLE_PALETTE.length;
@@ -3084,7 +2560,7 @@ export function createItemManager(track, scene) {
             t: nh.t,
             lat: nh.lat,
             age: 0.3,
-            life: 20,
+            life: nh.life ?? 20,
             grace: 0,
             mesh,
             warning: warn,
@@ -3109,6 +2585,8 @@ export function createItemManager(track, scene) {
       const seen = new Set();
       netItems.blueShells.forEach((nbs) => {
         seen.add(nbs.id);
+        known(nbs.id);
+        if (nbs.state !== 'circling') moveOn(nbs, 115);
         let bs = blueShells.find((x) => x.id === nbs.id);
         if (!bs) {
           const visual = makeBlueShellMesh();
@@ -3127,7 +2605,7 @@ export function createItemManager(track, scene) {
             state: nbs.state || 'flying',
             circleTimer: typeof nbs.circleTimer === 'number' ? nbs.circleTimer : 0.65,
             age: 1,
-            life: 14,
+            life: 8,
             trailAccum: 0,
             prevFwdT: null,
             visual,
@@ -3142,6 +2620,11 @@ export function createItemManager(track, scene) {
         bs.state = nbs.state || bs.state;
         if (typeof nbs.circleTimer === 'number') {
           bs.circleTimer = nbs.circleTimer;
+        }
+        if (nbs.state === 'circling') {
+          // The strike lands where the host says, or dodging it would be luck
+          bs.lockedT = nbs.t;
+          bs.lockedLat = nbs.lat;
         }
       });
       for (let i = blueShells.length - 1; i >= 0; i--) {
@@ -3162,6 +2645,7 @@ export function createItemManager(track, scene) {
       const seen = new Set();
       netItems.droppedCoins.forEach((ndc) => {
         seen.add(ndc.id);
+        known(ndc.id);
         let dc = droppedCoins.find((x) => x.id === ndc.id);
         if (!dc) {
           const mesh = makeStarCoinMesh();
@@ -3202,25 +2686,6 @@ export function createItemManager(track, scene) {
     while (projectiles.length > 0) removeProjectileAt(projectiles.length - 1);
     while (hazards.length > 0) removeHazardAt(hazards.length - 1);
     while (blueShells.length > 0) removeBlueShellAt(blueShells.length - 1);
-    for (let i = 0; i < shockwaves.length; i++) {
-      const sw = shockwaves[i];
-      sw.outerMat.dispose();
-      sw.midMat.dispose();
-      sw.innerMat.dispose();
-      sw.ringMat.dispose();
-      sw.goldRingMat.dispose();
-      sw.pillarOuterMat.dispose();
-      sw.pillarCoreMat.dispose();
-    }
-    for (let i = 0; i < vfxRings.length; i++) {
-      vfxRings[i].mats.forEach((m) => m.dispose());
-    }
-    for (let i = 0; i < bursts.length; i++) {
-      bursts[i].mat.dispose();
-    }
-    for (let i = 0; i < motes.length; i++) {
-      motes[i].mat.dispose();
-    }
     scene.remove(group);
   }
 
@@ -3236,7 +2701,6 @@ export function createItemManager(track, scene) {
     spawnDroppedCoins,
     update,
     getMinimapEntities,
-    getNetState,
     applyNetState,
     dispose,
   };

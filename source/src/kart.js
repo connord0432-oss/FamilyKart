@@ -1295,16 +1295,23 @@ export function createKartVisual(profile, showNameplate = true) {
   }
   let gagSpin = 0;
 
+  let slideLook = 0;
+  let slipSpeed = 0;
+  let lastSpin = 0;
+  let spinSpan = SPIN_SECONDS;
   function updateVisual(state, dt, time) {
     const safeDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
     const isFalling = Boolean(state.falling);
     const isRespawning = (state.respawnTimer || 0) > 0;
 
     // 1. Wheel spin & front wheel steering
-    const targetSteer = state.steerInput || 0;
-    visualSteer += (targetSteer - visualSteer) * Math.min(1, safeDt * 14);
+    // (steering help turns the wheel too, so the kart never looks as if it is on rails)
+    const targetSteer = THREE.MathUtils.clamp((state.steerInput || 0) + (state.helpSteer || 0), -1, 1);
+    visualSteer += (targetSteer - visualSteer) * Math.min(1, safeDt * 16);
+    slideLook += ((state.drifting ? 1 : 0) - slideLook) * Math.min(1, safeDt * 12);
     for (let i = 0; i < frontSteerPivots.length; i++) {
-      frontSteerPivots[i].rotation.y = -visualSteer * 0.48;
+      // Sliding: the front wheels point where the kart is going, not where its nose is
+      frontSteerPivots[i].rotation.y = -visualSteer * 0.48 * (1 - slideLook * 0.55) - visualSlip * 0.8 * slideLook;
     }
     steeringWheelMesh.rotation.z = -visualSteer * 0.95;
 
@@ -1432,7 +1439,12 @@ export function createKartVisual(profile, showNameplate = true) {
     brakeGlow += ((isBraking ? 1 : 0) - brakeGlow) * Math.min(1, safeDt * (isBraking ? 24 : 12));
     brakeMat.color.setScalar(0.5 + brakeGlow * 1.4);
 
-    const turnLean = state.drifting ? (state.driftDir || 0) * 0.95 : visualSteer * 0.65;
+    const holdIn = state.drifting ? (state.steerInput || 0) * (state.driftDir || 0) : 0;
+    const turnLean = state.drifting
+      ? (state.driftDir || 0) * (1 + holdIn * 0.35)
+      : state.pendingDriftDir
+        ? state.pendingDriftDir * 0.9
+        : visualSteer * 0.7;
     if (isFalling) {
       fallSpinX += safeDt * 4.8;
       fallSpinZ += safeDt * 3.4;
@@ -1444,7 +1456,7 @@ export function createKartVisual(profile, showNameplate = true) {
     } else {
       fallSpinX = 0;
       fallSpinZ = 0;
-      visualRoll += (-turnLean * 0.15 - visualRoll) * Math.min(1, safeDt * 10);
+      visualRoll += (-turnLean * 0.17 - visualRoll) * Math.min(1, safeDt * 11);
       bodyPivot.rotation.z = visualRoll + revJitterRoll + suspRoll;
 
       const targetPitch = boosting
@@ -1466,18 +1478,23 @@ export function createKartVisual(profile, showNameplate = true) {
     // Nose points further into the corner the harder you hold the drift
     const driftHold = state.drifting ? (state.steerInput || 0) * (state.driftDir || 0) : 0;
     const targetSlip = state.drifting && !isFalling
-      ? -(state.driftDir || 0) * (0.46 + driftHold * 0.16)
-      : -visualSteer * 0.09;
-    visualSlip += (targetSlip - visualSlip) * Math.min(1, safeDt * 11);
+      ? -(state.driftDir || 0) * (0.44 + driftHold * 0.22)
+      : -visualSteer * 0.11;
+    // A light spring: the tail steps out with a flick, and wags once when it is let go
+    slipSpeed += ((targetSlip - visualSlip) * 150 - slipSpeed * 16) * safeDt;
+    visualSlip += slipSpeed * safeDt;
     if ((state.spinTimer || 0) > 0) {
       // Whole turns that start and end facing forward, easing out as the kart recovers
-      const spinU = THREE.MathUtils.clamp(1 - state.spinTimer / SPIN_SECONDS, 0, 1);
+      if (state.spinTimer > lastSpin) spinSpan = Math.min(SPIN_SECONDS, state.spinTimer + safeDt); // some spins are shorter
+      const spinU = THREE.MathUtils.clamp(1 - state.spinTimer / spinSpan, 0, 1);
       const turns = SPIN_TURNS[state.spinCause] ?? 2;
       spinPivot.rotation.y = (1 - Math.pow(1 - spinU, 1.7)) * Math.PI * 2 * turns;
       visualSlip = 0;
+      slipSpeed = 0;
     } else {
       spinPivot.rotation.y = visualSlip;
     }
+    lastSpin = state.spinTimer || 0;
     shadowMesh.rotation.y = spinPivot.rotation.y;
     underglowMesh.rotation.y = spinPivot.rotation.y;
     updateGag(state, safeDt, time, isFalling || isRespawning);
@@ -1602,7 +1619,7 @@ export function createKartVisual(profile, showNameplate = true) {
     if (boosting) {
       boostFlamesMesh.visible = true;
       boostFlameMat.color.setHex(activeTierColor);
-      const tierScale = 0.90 + currentBoostTier * 0.16;
+      const tierScale = 1.15 + currentBoostTier * 0.24;
       const pulse = 0.92 + Math.sin(time * 52) * 0.25;
       boostFlamesMesh.scale.set(tierScale, tierScale, pulse * (1.20 + currentBoostTier * 0.15));
     } else if (!isFalling && rocketRev > 0.2 && stallTimer <= 0) {
@@ -1624,8 +1641,8 @@ export function createKartVisual(profile, showNameplate = true) {
       if (tierFlashTimer > 0) tierFlashTimer = Math.max(0, tierFlashTimer - safeDt);
 
       const tierHex = sparkTierColors[tier];
-      const flashBoost = 1 + (tierFlashTimer / 0.22) * 0.65;
-      const sparkScale = (0.62 + tier * 0.30) * flashBoost;
+      const flashBoost = 1 + (tierFlashTimer / 0.22) * 0.9;
+      const sparkScale = (0.72 + tier * 0.42) * flashBoost;
       const spread = 0.46 + tier * 0.26;
       const speedMult = 8.5 + tier * 2.1;
       const driftDir = state.driftDir || 0;
@@ -1739,7 +1756,7 @@ export function createKartVisual(profile, showNameplate = true) {
       bodyMat.emissive.setHSL(hue, 0.95, 0.48);
       bodyMat.emissiveIntensity = 0.88;
     } else if ((state.invulnTimer || 0) > 0) {
-      const flash = Math.sin(time * 28) > 0 ? 0.5 : 0;
+      const flash = 0.24 + Math.sin(time * 11) * 0.22; // a soft pulse: this can last several seconds
       bodyMat.emissive.setHex(0x38bdf8);
       bodyMat.emissiveIntensity = flash;
     } else {

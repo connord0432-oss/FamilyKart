@@ -17,6 +17,7 @@ const def = {
   laps: 3,
   accent: '#ff5a36',
   roadHalfWidth: 10,
+  rim: 0xffc98a,
   fogColor: 0x43285c, fogNear: 320, fogFar: 1150,
   light: { sky: 0xffe9c7, ground: 0x7a4f86, ambient: 1.35, sun: 0xfff0cf, sunPower: 1.75 },
   sunPos: [90, 190, 70],

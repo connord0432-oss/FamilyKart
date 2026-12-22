@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { buildPath, SAMPLE_COUNT } from './path.js';
 import { COURSES } from './courses.js';
 import { Kit, halos } from './kit.js';
+import { rimColor } from '../quality.js';
 import {
   wrapT, makeRng, makeBasisMatrix, isInTRange, getGapAt, getSplitHalfWidthAt, evaluateDynamicWidth, isWallOpen,
   makeStarShape, makeBoostPadTexture, makeRampTexture, makeCheckeredTexture, makeSnowflakeTexture,
@@ -472,6 +473,14 @@ export function buildWorld(world) {
     onLocal: (fn) => localHooks.push(fn),
   });
   group.add(kit.build());
+  // A light at each corner of a boost pad picks it out long before the arrows can be read
+  for (const pad of track.boostPads) {
+    for (const [end, side] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+      const s = sampleTrack(track, pad.t + end * pad.halfT);
+      glowList.push([s.pos.clone().addScaledVector(s.right, pad.lat + side * pad.halfW).addScaledVector(s.up, 0.5), 0x38d0ff, 4.2]);
+    }
+  }
+  rimColor.value.setHex(def.rim);
   let haloMesh = null;
   if (glowList.length) {
     haloMesh = halos(glowList);

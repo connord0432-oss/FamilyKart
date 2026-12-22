@@ -19,12 +19,99 @@
     <link rel="apple-touch-icon" href="./icon-192.png" />
     <title>West Lothian Cup — Christmas Kart Racer</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23b91c1c'/%3E%3Ccircle cx='32' cy='32' r='22' fill='%23fbbf24'/%3E%3Ctext x='32' y='41' text-anchor='middle' font-size='28' font-family='sans-serif' font-weight='900' fill='%23991b1b'%3E★%3C/text%3E%3C/svg%3E" />
-    <script type="module" crossorigin src="./assets/index-8QBDmKu1.js"></script>
+    <style>
+      /* The first thing anyone sees. It is all in this file so it is up before the game has downloaded. */
+      html, body { margin: 0; height: 100%; background: #0d1b3e; }
+      #splash { position: fixed; inset: 0; z-index: 100; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4vmin; color: #fff6e0; font: 800 17px/1.3 ui-rounded, 'Arial Rounded MT Bold', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; text-align: center; background: linear-gradient(#0d1b3e, #234a9c 62%, #7fb2ea); touch-action: none; user-select: none; -webkit-user-select: none; transition: opacity 0.35s, transform 0.35s; }
+      #splash.gone { opacity: 0; transform: scale(1.06); pointer-events: none; }
+      #splash .logo { width: min(86vw, 62vh, 440px); height: auto; position: relative; }
+      .sp-snow { position: absolute; left: 0; right: 0; top: -240px; bottom: 0; background: radial-gradient(circle 3px at 20% 12%, #fff 96%, transparent), radial-gradient(circle 2px at 64% 34%, #fff 96%, transparent), radial-gradient(circle 4px at 84% 71%, #ffffffd0 96%, transparent), radial-gradient(circle 2px at 38% 83%, #fff 96%, transparent); background-size: 170px 240px; animation: sp-fall 5s linear infinite; }
+      .sp-snow + .sp-snow { opacity: 0.5; background-size: 110px 240px; animation-duration: 8s; }
+      .sp-hill { position: absolute; left: -20%; right: -20%; bottom: -22vh; height: 46vh; border-radius: 50% 50% 0 0; background: linear-gradient(#ffffff, #cfe0f7); }
+      .sp-road { position: relative; width: 200px; height: 104px; }
+      .sp-kart { position: absolute; inset: 0; animation: sp-bump 0.42s ease-in-out infinite alternate; }
+      .sp-kart svg { display: block; width: 100%; height: 100%; overflow: visible; }
+      .sp-wheel { transform-box: fill-box; transform-origin: center; animation: sp-spin 0.5s linear infinite; }
+      .sp-puff { position: absolute; left: -8px; bottom: 14px; width: 20px; height: 20px; border-radius: 50%; background: #fff; animation: sp-puff 0.8s ease-out infinite; }
+      .sp-puff + .sp-puff { animation-delay: 0.4s; }
+      #splash.poke .sp-road { animation: sp-jump 0.6s cubic-bezier(0.3, 0, 0.5, 1); }
+      .sp-words { position: absolute; bottom: max(7vh, env(safe-area-inset-bottom)); height: 54px; width: min(90vw, 420px); color: #16286a; font-size: 20px; }
+      .sp-words span { position: absolute; inset: 0; opacity: 0; animation: sp-word 12.5s infinite; }
+      .sp-words span:nth-child(2) { animation-delay: 2.5s; } .sp-words span:nth-child(3) { animation-delay: 5s; }
+      .sp-words span:nth-child(4) { animation-delay: 7.5s; } .sp-words span:nth-child(5) { animation-delay: 10s; }
+      .sp-words button { display: none; font: inherit; color: #fff6e0; background: #d9263c; border: 3px solid #fff6e0; border-radius: 16px; padding: 12px 22px; box-shadow: 0 5px 0 #8d1226; }
+      #splash.stuck .sp-words span { display: none; } #splash.stuck .sp-words button { display: inline-block; }
+      @keyframes sp-fall { to { transform: translateY(240px); } }
+      @keyframes sp-bump { from { transform: rotate(-2.5deg); } to { transform: translateY(-5px) rotate(2deg); } }
+      @keyframes sp-spin { to { transform: rotate(360deg); } }
+      @keyframes sp-puff { to { transform: translate(-46px, -16px) scale(1.9); opacity: 0; } }
+      @keyframes sp-jump { 40% { transform: translateY(-46px) rotate(-190deg); } 100% { transform: rotate(-360deg); } }
+      @keyframes sp-word { 0%, 100% { opacity: 0; transform: translateY(8px); } 3%, 18% { opacity: 1; transform: none; } 21% { opacity: 0; transform: translateY(-8px); } }
+      @media (max-height: 460px) { #splash { gap: 6px; } .sp-road { transform: scale(0.8); margin: -10px; } }
+    </style>
+    <script type="module" crossorigin src="./assets/index-idI2ihCT.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/three-9kYpqzB7.js">
     <link rel="modulepreload" crossorigin href="./assets/peerjs-DWSDB4Zf.js">
-    <link rel="stylesheet" crossorigin href="./assets/index-Dm8iQV9a.css">
+    <link rel="stylesheet" crossorigin href="./assets/index-BOVK-RYj.css">
   </head>
   <body>
+    <div id="splash">
+      <i class="sp-snow"></i><i class="sp-snow"></i><i class="sp-hill"></i>
+      <svg class="logo" viewBox="0 -14 372 192" role="img" aria-label="West Lothian Cup">
+        <defs>
+          <linearGradient id="lg-gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff3a8" /><stop offset="0.5" stop-color="#ffc93c" /><stop offset="1" stop-color="#f08a1d" /></linearGradient>
+          <pattern id="lg-flag" width="20" height="20" patternUnits="userSpaceOnUse"><rect width="20" height="20" fill="#fff6e0" /><path d="M0 0h10v10H0zM10 10h10v10H10z" fill="#1b1440" /></pattern>
+          <pattern id="lg-candy" width="22" height="22" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><rect width="22" height="22" fill="#fff6e0" /><rect width="11" height="22" fill="#e0243a" /></pattern>
+        </defs>
+        <g transform="rotate(-4 180 90)">
+          <path d="M26 92 H334 L316 116 L334 140 H26 L44 116 Z" fill="url(#lg-flag)" stroke="#1b1440" stroke-width="6" stroke-linejoin="round" />
+          <rect x="10" y="20" width="340" height="66" rx="22" fill="url(#lg-candy)" stroke="#1b1440" stroke-width="6" />
+          <rect x="19" y="29" width="322" height="48" rx="15" fill="#c71f35" />
+          <text x="180" y="67" text-anchor="middle" textLength="296" lengthAdjust="spacingAndGlyphs" font-size="39" font-weight="900" fill="#fff6e0" stroke="#5c0b1a" stroke-width="5" paint-order="stroke" stroke-linejoin="round">WEST LOTHIAN</text>
+          <g font-size="98" font-weight="900" text-anchor="middle" stroke-linejoin="round">
+            <text x="180" y="158" textLength="212" lengthAdjust="spacingAndGlyphs" fill="#1b1440" stroke="#1b1440" stroke-width="20">CUP</text>
+            <text x="180" y="152" textLength="212" lengthAdjust="spacingAndGlyphs" fill="url(#lg-gold)" stroke="#fff6e0" stroke-width="5" paint-order="stroke">CUP</text>
+          </g>
+          <g transform="translate(330 14) rotate(26)" stroke="#1b1440" stroke-width="4" stroke-linejoin="round"><path d="M-26 20 C-20 -14 8 -26 34 -4 C40 2 40 12 34 14 L22 20 Z" fill="#e0243a" /><rect x="-32" y="14" width="62" height="14" rx="7" fill="#fff" /><circle cx="37" cy="10" r="9" fill="#fff" /></g>
+        </g>
+      </svg>
+      <div class="sp-road">
+        <i class="sp-puff"></i><i class="sp-puff"></i>
+        <div class="sp-kart">
+          <svg viewBox="0 0 200 104" stroke="#1b1440" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+            <path d="M22 70 L30 48 H70 L82 60 H128 L176 66 Q188 70 186 82 H22 Z" fill="#1f9d55" />
+            <path d="M30 48 L22 30 H44 L50 48 Z" fill="#ffc93c" />
+            <path d="M76 60 C74 40 84 34 98 34 C112 34 118 44 118 60 Z" fill="#e0243a" />
+            <circle cx="98" cy="24" r="17" fill="#ffd9bd" />
+            <path d="M83 28 C84 48 112 48 114 28 C104 34 94 34 83 28 Z" fill="#fff" />
+            <path d="M80 18 C78 -4 100 -12 122 -2 L112 6 L116 18 Z" fill="#e0243a" /><circle cx="124" cy="0" r="6" fill="#fff" /><rect x="76" y="13" width="44" height="9" rx="4.5" fill="#fff" />
+            <path d="M104 23 v1 M112 23 v1" stroke-width="5" /><path d="M116 52 L134 44" /><path d="M128 36 L138 54" stroke-width="7" />
+            <rect x="140" y="50" width="26" height="16" rx="3" fill="#2a7de1" /><path d="M153 50 V66 M140 58 H166" stroke="#ffc93c" stroke-width="4" />
+            <g class="sp-wheel"><circle cx="54" cy="84" r="17" fill="#2b2350" /><circle cx="54" cy="84" r="7" fill="#fff6e0" /><path d="M54 70 V98 M40 84 H68" stroke="#fff6e0" stroke-width="3" /></g>
+            <g class="sp-wheel"><circle cx="154" cy="84" r="17" fill="#2b2350" /><circle cx="154" cy="84" r="7" fill="#fff6e0" /><path d="M154 70 V98 M140 84 H168" stroke="#fff6e0" stroke-width="3" /></g>
+          </svg>
+        </div>
+      </div>
+      <div class="sp-words">
+        <span>Warming up the karts...</span><span>Buttering the tyres...</span><span>Waking the sheep...</span><span>Untangling the lights...</span><span>Hiding the last mince pie...</span>
+        <button type="button" onclick="location.reload()">That took too long. Tap to try again</button>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var splash = document.getElementById('splash');
+        splash.addEventListener('pointerdown', function () {
+          splash.classList.remove('poke');
+          void splash.offsetWidth;
+          splash.classList.add('poke');
+        });
+        var stuck = function () { splash.isConnected && splash.classList.add('stuck'); };
+        // Only faults that leave the splash up matter: once the game is running it takes the splash away
+        window.addEventListener('error', stuck, true);
+        setTimeout(stuck, 30000);
+      })();
+    </script>
+
     <div id="app">
       <!-- Three.js WebGL canvas host -->
       <div id="canvas-container" aria-label="West Lothian Cup 3D Race Canvas"></div>

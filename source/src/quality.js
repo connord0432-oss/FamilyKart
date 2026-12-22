@@ -17,6 +17,20 @@ function wantsLight() {
 export const LIGHT = wantsLight();
 if (LIGHT) document.documentElement.classList.add('light');
 
+/** Colour of the light catching the edges of glossy things on phones; each map sets its own. */
+export const rimColor = { value: new THREE.Color(0x7fb4e6) };
+
+// Stands in for the reflections phones go without: edges turned away from you pick up the sky
+function addRim(shader) {
+  shader.uniforms.rimColor = rimColor;
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nuniform vec3 rimColor;')
+    .replace('#include <opaque_fragment>', `
+      float rim = 1.0 - saturate(dot(normalize(vViewPosition), normal));
+      outgoingLight += rimColor * (rim * rim * rim * (0.55 + 0.45 * normal.y));
+      #include <opaque_fragment>`);
+}
+
 /**
  * A glossy surface. Computers get the full physical material with reflections. Phones get a
  * much cheaper one that still catches the light.
@@ -25,9 +39,11 @@ export function shiny(options) {
   if (!LIGHT) return new THREE.MeshStandardMaterial(options);
   const { roughness = 0.5, metalness = 0, envMapIntensity, ...rest } = options;
   const gloss = 1 - roughness;
-  return new THREE.MeshPhongMaterial({
+  const material = new THREE.MeshPhongMaterial({
     ...rest,
     shininess: 6 + gloss * gloss * 90,
     specular: new THREE.Color().setScalar(0.05 + gloss * 0.22 + metalness * 0.18),
   });
+  material.onBeforeCompile = addRim;
+  return material;
 }

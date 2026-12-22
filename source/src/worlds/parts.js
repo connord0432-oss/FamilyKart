@@ -265,32 +265,36 @@ export function makeStarShape(outerR, innerR, points = 5) {
   return shape;
 }
 
+/** Hot arrows on near black, with a bright rim: it has to stand out on every colour of road. */
 export function makeBoostPadTexture() {
   const c = makeCanvas(128, 256);
   const ctx = c.getContext('2d');
-  const g = ctx.createLinearGradient(0, 0, 128, 0);
-  g.addColorStop(0, '#0284c7');
-  g.addColorStop(0.5, '#00f5d4');
-  g.addColorStop(1, '#0284c7');
-  ctx.fillStyle = g;
+  ctx.fillStyle = '#0b1036';
   ctx.fillRect(0, 0, 128, 256);
-
-  for (let y = 24; y < 256; y += 84) {
-    ctx.fillStyle = '#facc15';
+  const arrow = (y, grow) => {
     ctx.beginPath();
-    ctx.moveTo(14, y + 48);
-    ctx.lineTo(64, y + 4);
-    ctx.lineTo(114, y + 48);
-    ctx.lineTo(114, y + 72);
-    ctx.lineTo(64, y + 28);
-    ctx.lineTo(14, y + 72);
+    ctx.moveTo(20 - grow, y + 50 + grow);
+    ctx.lineTo(64, y + 6 - grow);
+    ctx.lineTo(108 + grow, y + 50 + grow);
+    ctx.lineTo(108 + grow, y + 80 + grow);
+    ctx.lineTo(64, y + 36 + grow);
+    ctx.lineTo(20 - grow, y + 80 + grow);
     ctx.closePath();
     ctx.fill();
-
-    ctx.strokeStyle = '#ff5722';
-    ctx.lineWidth = 4;
-    ctx.stroke();
+  };
+  // Three to a repeat, wrapping round the join
+  for (let y = -256 / 3; y < 256; y += 256 / 3) {
+    ctx.fillStyle = '#ff3d00';
+    arrow(y, 4);
+    ctx.fillStyle = '#ffd400';
+    arrow(y, -2);
   }
+  ctx.fillStyle = '#00c8ff';
+  ctx.fillRect(0, 0, 11, 256);
+  ctx.fillRect(117, 0, 11, 256);
+  ctx.fillStyle = '#e6fbff';
+  ctx.fillRect(2, 0, 4, 256);
+  ctx.fillRect(122, 0, 4, 256);
   return finalizeTexture(c);
 }
 

@@ -8,6 +8,7 @@ import { PHYSICS } from './physics.js';
 import { LIGHT } from './quality.js';
 import { viewport } from './viewport.js';
 import { buildInviteUrl, sanitizeRoomCode } from './net.js';
+import './menus.css';
 import toyshopPhoto from './thumbs/toyshop.jpg?inline';
 import sistersPhoto from './thumbs/sisters.jpg?inline';
 import dechmontPhoto from './thumbs/dechmont.jpg?inline';
@@ -566,6 +567,29 @@ function renderHatSvgMarkup(hatId, colorHex) {
     <circle cx="62" cy="28" r="6.2" fill="#ffffff" stroke="#1e1b4b" stroke-width="2.3"/>`;
 }
 
+/** Plain line drawings for buttons, because emoji look different on every phone. */
+const ICONS = {
+  gear: '<circle cx="12" cy="12" r="3.4"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/><circle cx="12" cy="12" r="6.6"/>',
+  help: '<path d="M8 8.6a4 4 0 1 1 6.2 3.3c-1.5 1-2.2 1.7-2.2 3.3"/><path d="M12 19.6v.1"/>',
+  left: '<path d="M14.8 5 8 12l6.8 7"/>',
+  right: '<path d="M9.2 5 16 12l-6.8 7"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  play: '<path d="M8 5.2 18.6 12 8 18.8Z" fill="currentColor"/>',
+  pause: '<path d="M8 5.5v13M16 5.5v13"/>',
+  restart: '<path d="M5.2 13a7 7 0 1 0 2-6.2L4.6 9.4"/><path d="M4.4 4.6v5h5"/>',
+  home: '<path d="M4 11.6 12 4.6l8 7"/><path d="M6.4 10.4V19h11.2v-8.6"/>',
+  brush: '<path d="M13.5 5.2 18.8 10.5 9.8 19.5 4.5 19.5 4.5 14.2Z"/><path d="M11.2 7.5 16.5 12.8"/>',
+  faces: '<circle cx="8" cy="8.5" r="3.2"/><circle cx="16" cy="8.5" r="3.2"/><path d="M2.8 18.5c.6-3 2.6-4.5 5.2-4.5s4.6 1.5 5.2 4.5M14.5 14.1c3.5-.6 6 1 6.7 4.4"/>',
+  map: '<path d="M3.5 6.5 9 4.5l6 2 5.5-2v13L15 19.5l-6-2-5.5 2Z"/><path d="M9 4.5v13M15 6.5v13"/>',
+};
+function icon(name) {
+  return `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+}
+
+/** The loading screen in index.html already has the logo drawn, so borrow it. */
+const LOGO = document.querySelector('#splash .logo')?.outerHTML.replaceAll('lg-', 'lh-') || '<h1>West Lothian Cup</h1>';
+const logo = () => LOGO;
+
 /** Changing the page costs a phone time even when the new words are the same as the old. */
 const shown = new WeakMap();
 function setText(el, text) {
@@ -577,6 +601,35 @@ function setText(el, text) {
 function setData(el, key, value) {
   if (el.dataset[key] !== value) el.dataset[key] = value;
 }
+
+function setStyle(el, key, value) {
+  if (el.style[key] !== value) el.style[key] = value;
+}
+
+/** Runs a one-shot animation class again from the start. */
+function replay(el, cls, others = [cls]) {
+  el.classList.remove(...others);
+  requestAnimationFrame(() => el.classList.add(cls));
+}
+
+/** Drift charge at which each boost begins and ends. */
+const DRIFT_STEPS = [0, PHYSICS.TIER1_TIME, PHYSICS.TIER2_TIME, PHYSICS.TIER3_TIME];
+
+/** What coach.js can ask for, in as few words as possible. */
+const TIPS = {
+  touch: {
+    steer: 'Slide your thumb here',
+    drift: 'Hold DRIFT and turn',
+    release: 'Let go now!',
+    item: 'Tap to use it!',
+  },
+  keys: {
+    steer: 'Arrow keys to drive',
+    drift: 'Hold SHIFT and turn',
+    release: 'Let go of SHIFT now!',
+    item: 'Press SPACE to use it!',
+  },
+};
 
 function driverFace(driver) {
   return `<img class="driver-avatar-svg driver-face" style="--kart:${driver?.color || '#e63946'}" src="${portrait(driver)}" alt="" draggable="false">`;
@@ -652,8 +705,18 @@ export function createUIManager(rootEl, handlers) {
   let screenFlashTimer = 0;
   let flashTimerId = null;
   let lastPlayerRank = 0;
-  let rankPopTimer = 0;
   let blizzardTimer = 0;
+  let poppedRank = 0;
+  let rankSince = 0;
+  let aroundUntil = 0;
+  let aroundX = 0;
+  let aroundY = 0;
+  let lastDrifting = false;
+  let lastTier = 0;
+  let driftShown = [0, 0, 0];
+  let lastTip = '';
+  let lastThreat = '';
+  let hasTouch = false;
 
   function triggerLockInJuice() {
     if (!hudEls.itemBox) return;
@@ -709,6 +772,18 @@ export function createUIManager(rootEl, handlers) {
     }, isCocoa ? 720 : 540);
   }
 
+  /** People need telling to turn the phone, but not every single race. */
+  function turnHint() {
+    if (!viewport.isSideways()) return false;
+    try {
+      const told = Number(localStorage.getItem('wlc_turned')) || 0;
+      localStorage.setItem('wlc_turned', String(told + 1));
+      return told < 4;
+    } catch (_) {
+      return true;
+    }
+  }
+
   /** Title card and letterbox while the camera shows off the map. */
   function renderShow({ name, line, tag, canSkip, onSkip }) {
     const el = document.createElement('div');
@@ -720,8 +795,8 @@ export function createUIManager(rootEl, handlers) {
         <b>${escapeHtml(name)}</b>
         <span class="show-line">${escapeHtml(line)}</span>
       </div>
-      ${viewport.isSideways() ? '<div class="turn-hint"><i></i><b>Turn your phone sideways</b></div>' : ''}
-      ${canSkip ? '<span class="show-skip">Tap to skip ▸▸</span>' : ''}`;
+      ${turnHint() ? '<div class="turn-hint"><i></i><b>Turn your phone</b></div>' : ''}
+      ${canSkip ? '<span class="show-skip">Tap to skip</span>' : ''}`;
     if (canSkip) el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       onSkip();
@@ -765,8 +840,15 @@ export function createUIManager(rootEl, handlers) {
     sayTimer = setTimeout(() => el.classList.remove('show'), 2600);
   }
 
+  let openModal = '';
+  let cover = null;
+  let dressing = false; // the racer screen has two halves: who you are, and what you are wearing
+  let menuKey = '';
+  let lastTitle = null;
+
   function renderTitle(state) {
     currentScreen = 'title';
+    lastTitle = state;
     const {
       profile,
       selectedTrackId,
@@ -777,424 +859,329 @@ export function createUIManager(rootEl, handlers) {
       autoAccel,
       records,
       menuStep = 'home',
-      pendingMode = 'gp',
+      pendingMode = 'single',
       showHelpModal = false,
       showOptionsModal = false,
       showPostcardsModal = false,
       postcards = {},
       rosterId = 'karen',
       showcaseLine = '',
+      isTouchDevice = false,
     } = state;
     const me = castOf(profile);
-
-    const canFullscreen = typeof document !== 'undefined' && Boolean(document.documentElement?.requestFullscreen);
-    const easySteerOn = Boolean(smartSteer && autoAccel);
-    const easySteerMixed = Boolean(smartSteer) !== Boolean(autoAccel);
-    const easySteerLabel = easySteerOn ? 'ON' : easySteerMixed ? 'MIXED' : 'OFF';
+    const touch = isTouchDevice || LIGHT;
     const isGp = pendingMode === 'gp';
+    const picked = TRACK_DEFINITIONS.find((t) => t.id === selectedTrackId) || TRACK_DEFINITIONS[0];
+    if (menuStep !== 'driver') dressing = false;
 
-    const toolButtons = `
-      <div class="icon-row">
-        <button class="btn btn-sm" id="btn-open-help" title="How to Play">❓</button>
-        ${canFullscreen ? `<button class="btn btn-sm" id="btn-fullscreen" title="Fullscreen">⛶</button>` : ''}
-        <button class="btn btn-sm" id="btn-toggle-music" title="Toggle Music">${musicEnabled ? '🎵' : '🔇'}</button>
-        <button class="btn btn-sm" id="btn-toggle-mute" title="Toggle Sound">${muted ? '🔇' : '🔊'}</button>
-      </div>
-    `;
-
-    let innerContent = '';
-
+    let page = '';
     if (menuStep === 'home') {
-      innerContent = `
-        <div class="title-header">
-          <div>
-            <div class="brand-badge">🎄 Christmas Arcade Kart</div>
-            <h1 class="game-title">WEST LOTHIAN CUP</h1>
+      page = `
+        <div class="home-top">
+          <button class="round-btn" id="btn-open-options" aria-label="Settings">${icon('gear')}</button>
+          <div class="home-logo">${logo()}</div>
+          <button class="round-btn" id="btn-open-help" aria-label="How to play">${icon('help')}</button>
+        </div>
+
+        <div class="home-racer">
+          <div class="home-stage">
+            <button class="round-btn" id="btn-racer-prev" aria-label="Previous racer">${icon('left')}</button>
+            ${showcaseLine ? `<span class="say-bubble home-say">${escapeHtml(showcaseLine)}</span>` : ''}
+            <button class="round-btn" id="btn-racer-next" aria-label="Next racer">${icon('right')}</button>
           </div>
-          ${toolButtons}
-        </div>
-
-        <button class="racer-banner-btn" id="btn-change-racer">
-          <span class="racer-banner-avatar">${driverFace(profile)}</span>
-          <span class="racer-banner-info">
-            <span class="racer-banner-label">YOUR RACER</span>
-            <span class="racer-banner-name">${escapeHtml(profile.name)} <small>• ${me.kartName}</small></span>
-          </span>
-          <span class="racer-banner-cta">Change ›</span>
-        </button>
-
-        <div class="mode-stack">
-          <button class="mode-card-lg mode-gp" id="btn-mode-gp">
-            <span class="mode-card-icon">${makeModeIconSvg('gp')}</span>
-            <span class="mode-card-text">
-              <strong>GRAND PRIX</strong>
-              <small>3 Races + Trophy Podium!</small>
-            </span>
-            <span class="mode-arrow">➜</span>
-          </button>
-
-          <button class="mode-card-lg mode-single" id="btn-mode-single">
-            <span class="mode-card-icon">${makeModeIconSvg('single')}</span>
-            <span class="mode-card-text">
-              <strong>QUICK RACE</strong>
-              <small>Pick 1 Track &amp; Drive!</small>
-            </span>
-            <span class="mode-arrow">➜</span>
-          </button>
-
-          <button class="mode-card-lg mode-lobby" id="btn-mode-lobby">
-            <span class="mode-card-icon">${makeModeIconSvg('lobby')}</span>
-            <span class="mode-card-text">
-              <strong>FAMILY ROOM</strong>
-              <small>Play Together Online!</small>
-            </span>
-            <span class="mode-arrow">➜</span>
+          <button class="nameplate" id="btn-change-racer" style="--kart:${profile.color}">
+            <span class="nameplate-face">${driverFace(profile)}</span>
+            <span class="nameplate-text"><b>${escapeHtml(profile.name)}</b><small>${me.kartName}</small></span>
+            <span class="nameplate-cta">${icon('brush')}</span>
           </button>
         </div>
 
-        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
-          <button class="btn btn-sm" id="btn-mode-tt" style="flex:1;">⏱ Time Trial</button>
-          <button class="btn btn-sm" id="btn-mode-practice" style="flex:1;">🧭 Practice</button>
-          <button class="btn btn-sm" id="btn-open-postcards" style="flex:1;">📮 Postcards</button>
-        </div>
-
-        <div class="home-bottom-strip">
-          <button class="easy-steer-pill ${easySteerOn ? 'active' : ''}" id="btn-easy-steer">
-            <span class="easy-star">${easySteerOn ? '⭐' : easySteerMixed ? '◐' : '☆'}</span>
-            <span>
-              <strong>EASY STEER: ${easySteerLabel}</strong>
-              <small>${easySteerMixed ? (smartSteer ? 'Smart Steer on only' : 'Auto-Gas on only') : 'Keeps kids on the road + auto gas!'}</small>
-            </span>
+        <div class="home-go">
+          <button class="big-btn is-go" id="btn-mode-go">
+            <span class="go-photo">${makeTrackThumbSvg(picked.id)}</span>
+            <span class="big-btn-text"><strong>RACE!</strong><small>${escapeHtml(picked.name)}</small></span>
+            <span class="go-play">${icon('play')}</span>
           </button>
-          <button class="btn btn-sm options-btn" id="btn-open-options">⚙️ Options</button>
-        </div>
-      `;
+          <button class="big-btn is-family" id="btn-mode-lobby">
+            <span class="big-btn-icon">${makeModeIconSvg('lobby')}</span>
+            <span class="big-btn-text"><strong>PLAY TOGETHER</strong><small>Everyone on their own phone</small></span>
+          </button>
+          <div class="go-row">
+            <button class="big-btn is-small is-cup" id="btn-mode-gp">
+              <span class="big-btn-icon">${makeModeIconSvg('gp')}</span>
+              <span class="big-btn-text"><strong>CUP</strong><small>${TRACK_DEFINITIONS.length} races</small></span>
+            </button>
+            <button class="big-btn is-small is-maps" id="btn-mode-single">
+              <span class="big-btn-icon">${makeModeIconSvg('single')}</span>
+              <span class="big-btn-text"><strong>MAPS</strong><small>Pick one</small></span>
+            </button>
+          </div>
+        </div>`;
     } else if (menuStep === 'driver') {
-      const nextLabel = pendingMode === 'home' || pendingMode === 'lobby' ? 'DONE ✓' : 'NEXT ➜';
-      innerContent = `
-        <div class="step-header">
-          <button class="btn btn-sm btn-back" id="btn-menu-back">← BACK</button>
-          <div class="step-title-wrap">
-            <h2 class="game-title step-heading">WHO IS RACING?</h2>
-            ${pendingMode === 'home' || pendingMode === 'lobby' ? '' : '<div class="step-dots"><span class="step-dot active"></span><span class="step-dot"></span></div>'}
+      page = `
+        <div class="sheet racer-sheet">
+          <div class="sheet-head">
+            <button class="round-btn" id="btn-menu-back" aria-label="Back">${icon('left')}</button>
+            <h2>${dressing ? 'Dress up!' : 'Pick one!'}</h2>
+            <button class="pill-btn" id="btn-dress">${dressing ? `${icon('faces')}<span>Racers</span>` : `${icon('brush')}<span>Dress up</span>`}</button>
           </div>
-          ${toolButtons}
-        </div>
-
-        <div class="menu-scroll-body">
-          <div class="cast-bio" style="--kart:${profile.color}">
-            <strong>${me.kartName}</strong>
-            <em>${me.title}</em>
-            <span>${me.bio}</span>
-          </div>
-
-          <div class="driver-grid" id="roster-grid">
-            ${CAST.map(
-              (m) => `
-              <button class="driver-card ${profile.rosterId === m.id ? 'active' : ''}" data-roster="${m.id}">
-                <img class="driver-kart" src="${portrait(profile.rosterId === m.id ? profile : lookOf(m), 'kart')}" alt="" draggable="false">
-                <span class="driver-name">${m.name}</span>
-                ${profile.rosterId === m.id ? '<span class="picked-star">★</span>' : ''}
-              </button>
-            `
-            ).join('')}
-          </div>
-
-          <div class="customizer-box">
-            <div class="customizer-label">🎩 Pick a Hat</div>
+          ${
+            dressing
+              ? `
+          <div class="dress">
+            <label class="name-row"><span>Name</span>
+              <input id="custom-name-input" class="text-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="12" placeholder="Your name" value="${escapeHtml(profile.name)}" />
+            </label>
             <div class="hat-row">
               ${HAT_OPTIONS.map(
                 (h) => `
                 <button class="hat-btn ${(profile.hat || 'own') === h.id ? 'active' : ''}" data-hat="${h.id}">
                   ${h.id === 'own' ? `<img class="hat-icon-svg hat-own" src="${portrait({ ...profile, hat: 'own' })}" alt="">` : makeHatIconSvg(h.id, profile.color)}
                   <span>${h.label}</span>
-                </button>
-              `
+                </button>`
               ).join('')}
             </div>
-
-            <div class="customizer-label">🎨 Paint Your Kart</div>
-            <div class="color-swatches-lg" id="color-swatches">
-              ${KART_COLORS.map(
-                (c) => `
-                <button class="swatch-btn-lg ${profile.color === c.hex ? 'active' : ''}"
-                  data-color="${c.hex}" title="${c.name}" style="background:${c.hex}"></button>
-              `
-              ).join('')}
+            <div class="swatches" id="color-swatches">
+              ${KART_COLORS.map((c) => `<button class="swatch ${profile.color === c.hex ? 'active' : ''}" data-color="${c.hex}" aria-label="${c.name}" style="--c:${c.hex}"><i></i></button>`).join('')}
             </div>
-
-            <div class="name-input-row">
-              <label for="custom-name-input">✏️ Name:</label>
-              <input id="custom-name-input" class="text-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="12" placeholder="Your name..." value="${escapeHtml(profile.name)}" />
-            </div>
+          </div>`
+              : `
+          <div class="driver-grid" id="roster-grid">
+            ${CAST.map(
+              (m) => `
+              <button class="driver-card ${profile.rosterId === m.id ? 'active' : ''}" data-roster="${m.id}">
+                <img class="driver-kart" src="${portrait(profile.rosterId === m.id ? profile : lookOf(m), 'kart')}" alt="" draggable="false">
+                <span class="driver-name">${m.name}</span>
+              </button>`
+            ).join('')}
           </div>
-        </div>
-
-        <div class="menu-footer-bar">
-          <button class="btn btn-cta" id="btn-menu-next">${nextLabel}</button>
-        </div>
-      `;
+          <div class="cast-bio" style="--kart:${profile.color}"><b>${me.kartName}</b><span>${me.bio}</span></div>`
+          }
+          <button class="big-btn is-go is-plain" id="btn-menu-next"><strong>${dressing ? 'LOOKING GOOD!' : "THAT'S ME!"}</strong></button>
+        </div>`;
     } else {
-      // menuStep === 'setup'
-      const heading = isGp ? '3-RACE GRAND PRIX!' : 'PICK YOUR RACE!';
-      const launchLabel = isGp ? '🏆 START CUP!' : '🏁 RACE NOW!';
-      innerContent = `
-        <div class="step-header">
-          <button class="btn btn-sm btn-back" id="btn-menu-back">← BACK</button>
-          <div class="step-title-wrap">
-            <h2 class="game-title step-heading">${heading}</h2>
-            <div class="step-dots"><span class="step-dot done"></span><span class="step-dot active"></span></div>
+      const speeds = [
+        ['100cc', '🐢', 'Easy'],
+        ['150cc', '🏎️', 'Normal'],
+        ['200cc', '🚀', 'Fast'],
+      ];
+      const modes = [
+        ['single', 'Race'],
+        ['timetrial', 'Time trial'],
+        ['practice', 'Practice'],
+      ];
+      page = `
+        <div class="sheet map-sheet ${isGp ? 'is-cup' : ''}">
+          <div class="sheet-head">
+            <button class="round-btn" id="btn-menu-back" aria-label="Back">${icon('left')}</button>
+            <h2>${isGp ? `${TRACK_DEFINITIONS.length}-race cup` : 'Tap a map!'}</h2>
           </div>
-          ${toolButtons}
-        </div>
-
-        <div class="menu-scroll-body">
-          <div class="customizer-label">1. How Fast?</div>
-          <div class="speed-card-row">
-            <button class="speed-card ${speedClass === '100cc' ? 'active' : ''}" data-cc="100cc">
-              <span class="speed-emoji">🐢</span>
-              <strong>EASY</strong>
-              <small>Great for Kids</small>
-            </button>
-            <button class="speed-card ${speedClass === '150cc' ? 'active' : ''}" data-cc="150cc">
-              <span class="speed-emoji">🏎️</span>
-              <strong>NORMAL</strong>
-              <small>Classic Speed</small>
-            </button>
-            <button class="speed-card ${speedClass === '200cc' ? 'active' : ''}" data-cc="200cc">
-              <span class="speed-emoji">🚀</span>
-              <strong>FAST!</strong>
-              <small>Super Turbo!</small>
-            </button>
+          <div class="seg speed-seg">
+            ${speeds.map(([cc, emoji, label]) => `<button class="${speedClass === cc ? 'active' : ''}" data-cc="${cc}"><i>${emoji}</i>${label}</button>`).join('')}
           </div>
-
-          <div class="customizer-label">${isGp ? '2. Your 3-Track Cup Adventure!' : '2. Pick Your Track!'}</div>
-          <div class="track-grid-art" id="track-grid">
+          <div class="map-grid" id="track-grid">
             ${TRACK_DEFINITIONS.map((t, idx) => {
               const rec = records?.[`${t.id}_${speedClass}`];
-              const isSelected = isGp || selectedTrackId === t.id;
+              const tag = isGp ? 'div' : 'button';
               return `
-              <button class="track-card-art ${isSelected ? 'active' : ''}" data-track="${t.id}">
-                <div class="track-thumb-wrap">
-                  ${makeTrackThumbSvg(t.id, `tcard-${t.id}`)}
-                  <span class="track-ribbon ${isGp ? 'gp-ribbon' : ''}">
-                    ${isGp ? `RACE ${idx + 1}` : selectedTrackId === t.id ? '✓ PICKED' : t.difficulty}
-                  </span>
-                </div>
-                <div class="track-card-body">
-                  <div class="track-card-title">${t.shortName}</div>
-                  ${rec?.bestTime > 0 ? `<div class="track-record-tag">🏆 ${escapeHtml(rec.bestTimeDriver || 'Family')} • ${formatRaceTime(rec.bestTime)}</div>` : `<div class="track-card-sub">${t.difficulty}</div>`}
-                </div>
-              </button>
-            `;
+              <${tag} class="map-card" ${isGp ? '' : `data-track="${t.id}" ${t.id === picked.id ? 'id="btn-launch-race"' : ''}`}>
+                ${makeTrackThumbSvg(t.id)}
+                ${isGp ? `<span class="map-num">${idx + 1}</span>` : `<span class="map-play">${icon('play')}</span>`}
+                <span class="map-name"><b>${escapeHtml(t.name)}</b><small>${rec?.bestTime > 0 ? `🏆 ${escapeHtml(rec.bestTimeDriver || 'Family')} ${formatRaceTime(rec.bestTime)}` : `<i class="stars">${t.difficulty}</i>`}</small></span>
+              </${tag}>`;
             }).join('')}
           </div>
-        </div>
-
-        <div class="menu-footer-bar">
-          <button class="btn btn-cta ${isGp ? 'btn-cta-gold' : 'btn-cta-go'}" id="btn-launch-race">${launchLabel}</button>
-        </div>
-      `;
+          ${
+            isGp
+              ? '<button class="big-btn is-cup is-plain" id="btn-launch-race"><strong>START THE CUP!</strong></button>'
+              : `<div class="seg mode-seg">${modes.map(([id, label]) => `<button class="${pendingMode === id ? 'active' : ''}" data-mode="${id}">${label}</button>`).join('')}</div>`
+          }
+        </div>`;
     }
 
-    const helpModalHtml = showHelpModal
-      ? `
-      <div class="modal-overlay" id="help-modal">
-        <div class="modal-card">
-          <h2 class="game-title" style="font-size:24px;text-align:center;margin-bottom:10px;">HOW TO PLAY</h2>
-          <div class="help-grid">
-            <div class="help-tile">
-              <div class="help-emoji">⬅️ ➡️</div>
-              <strong>Steer</strong>
-              <small>Arrows / WASD or slide thumb on mobile!</small>
-            </div>
-            <div class="help-tile">
-              <div class="help-emoji">🔥 ✨</div>
-              <strong>Drift Sparks</strong>
-              <small>Hold Shift / DRIFT on turns for Blue → Orange → Purple boost!</small>
-            </div>
-            <div class="help-tile">
-              <div class="help-emoji">🍄 🤸</div>
-              <strong>Bounce &amp; Flip</strong>
-              <small>Tap DRIFT right off ramps &amp; giant mushrooms!</small>
-            </div>
-            <div class="help-tile">
-              <div class="help-emoji">🎁 ⭐</div>
-              <strong>Gift Boxes</strong>
-              <small>Tap Space / ITEM! Golden boxes give bonus coins!</small>
+    let modal = '';
+    if (showHelpModal) modal = helpMarkup(touch);
+    else if (showOptionsModal) {
+      const canFullscreen = Boolean(document.documentElement?.requestFullscreen);
+      const row = (id, label, on) => `<button class="opt-row ${on ? 'on' : ''}" id="${id}" role="switch" aria-checked="${Boolean(on)}"><span>${label}</span><i class="switch"></i></button>`;
+      modal = `
+        <div class="modal-overlay" id="options-modal">
+          <div class="sheet modal-card">
+            <div class="sheet-head"><h2>Settings</h2><button class="round-btn" id="btn-close-options" aria-label="Close">${icon('close')}</button></div>
+            <div class="options-list">
+              ${row('opt-smart-steer', 'Steering help', smartSteer)}
+              ${row('opt-auto-accel', 'Drives by itself', autoAccel)}
+              ${row('opt-music', 'Music', musicEnabled)}
+              ${row('opt-sfx', 'Sound', !muted)}
+              ${viewport.canTurn() ? row('opt-turn', 'Sideways races', !viewport.prefersUpright()) : ''}
+              ${canFullscreen ? row('btn-fullscreen', 'Full screen', document.fullscreenElement) : ''}
+              <button class="opt-row" id="btn-open-postcards"><span>Postcards</span>${icon('right')}</button>
+              <button class="opt-row" id="btn-reset-lessons"><span>Show the tips again</span>${icon('restart')}</button>
+              <button class="opt-row opt-danger" id="btn-reset-records" data-armed="0"><span id="reset-rec-lbl">Wipe best times</span>${icon('close')}</button>
             </div>
           </div>
-          <button class="btn btn-sm" style="width:100%;margin-top:8px;" id="btn-reset-lessons">Replay Driving Tips</button>
-          <button class="btn btn-cta btn-cta-go" style="width:100%;margin-top:8px;" id="btn-close-help">GOT IT! 👍</button>
-        </div>
-      </div>`
-      : '';
-
-    const pCards = postcards?.[rosterId] || {};
-    const postcardsModalHtml = showPostcardsModal
-      ? `
-      <div class="modal-overlay" id="postcards-modal">
-        <div class="modal-card">
-          <h2 class="game-title" style="font-size:24px;text-align:center;margin-bottom:10px;">📮 CHRISTMAS POSTCARDS</h2>
-          <div class="help-grid">
-            ${TRACK_DEFINITIONS.map((t) => {
-              const info = pCards[t.id] || {};
-              return `<div class="help-tile" style="opacity:${info.completed ? '1' : '0.5'};">
-                <div class="help-emoji">${info.lanternFoil ? '✨🌟' : info.completed ? '🎄' : '🔒'}</div>
-                <strong>${escapeHtml(t.shortName)}</strong>
-                <small>${info.lanternFoil ? 'Gold stars unlocked!' : info.completed ? 'Light all 3 star gates for gold!' : 'Finish this race to unlock'}</small>
-              </div>`;
-            }).join('')}
-            <div class="help-tile" style="opacity:${pCards.cupWinner ? '1' : '0.5'};">
-              <div class="help-emoji">${pCards.cupWinner ? '🏆' : '🔒'}</div>
-              <strong>Family Podium</strong>
-              <small>${pCards.cupWinner ? 'Grand Prix Champion!' : 'Win Grand Prix to unlock'}</small>
-            </div>
-            <div class="help-tile" style="opacity:${pCards.scarfUnlocked ? '1' : '0.5'};">
-              <div class="help-emoji">${pCards.scarfUnlocked ? '🧣' : '🔒'}</div>
-              <strong>Festive Scarf</strong>
-              <small>${pCards.scarfUnlocked ? 'Clean lap unlocked!' : 'Finish a clean, rescue-free lap'}</small>
+        </div>`;
+    } else if (showPostcardsModal) {
+      const cards = postcards?.[rosterId] || {};
+      const card = (got, art, title, text) => `<div class="help-tile ${got ? '' : 'is-locked'}"><div class="help-emoji">${got ? art : '🔒'}</div><strong>${escapeHtml(title)}</strong><small>${text}</small></div>`;
+      modal = `
+        <div class="modal-overlay" id="postcards-modal">
+          <div class="sheet modal-card">
+            <div class="sheet-head"><h2>Postcards</h2><button class="round-btn" id="btn-close-postcards" aria-label="Close">${icon('close')}</button></div>
+            <div class="help-grid is-postcards">
+              ${TRACK_DEFINITIONS.map((t) => {
+                const info = cards[t.id] || {};
+                return card(info.completed, info.lanternFoil ? '🌟' : '🎄', t.shortName, info.lanternFoil ? 'Gold stars!' : info.completed ? 'Light 3 star gates for gold' : 'Finish this race');
+              }).join('')}
+              ${card(cards.cupWinner, '🏆', 'Podium', cards.cupWinner ? 'Cup champion!' : 'Win a cup')}
+              ${card(cards.scarfUnlocked, '🧣', 'Scarf', cards.scarfUnlocked ? 'Clean lap!' : 'Do a lap without falling off')}
             </div>
           </div>
-          <button class="btn btn-cta" style="width:100%;margin-top:12px;" id="btn-close-postcards">DONE ✓</button>
-        </div>
-      </div>`
-      : '';
+        </div>`;
+    }
 
-    const optionsModalHtml = showOptionsModal
-      ? `
-      <div class="modal-overlay" id="options-modal">
-        <div class="modal-card">
-          <h2 class="game-title" style="font-size:24px;text-align:center;margin-bottom:10px;">OPTIONS</h2>
-          <div class="options-list">
-            <button class="opt-row ${smartSteer ? 'on' : ''}" id="opt-smart-steer">
-              <span>📡 Smart Steer (Stay on Road)</span>
-              <strong>${smartSteer ? 'ON' : 'OFF'}</strong>
-            </button>
-            <button class="opt-row ${autoAccel ? 'on' : ''}" id="opt-auto-accel">
-              <span>⚡ Auto-Gas</span>
-              <strong>${autoAccel ? 'ON' : 'OFF'}</strong>
-            </button>
-            <button class="opt-row ${musicEnabled ? 'on' : ''}" id="opt-music">
-              <span>🎵 Music</span>
-              <strong>${musicEnabled ? 'ON' : 'OFF'}</strong>
-            </button>
-            <button class="opt-row ${!muted ? 'on' : ''}" id="opt-sfx">
-              <span>🔊 Sound FX</span>
-              <strong>${muted ? 'OFF' : 'ON'}</strong>
-            </button>
-            <button class="opt-row opt-danger" id="btn-reset-records" data-armed="0">
-              <span>🗑️ Reset Family Records</span>
-              <strong id="reset-rec-lbl">Tap</strong>
-            </button>
-          </div>
-          <button class="btn btn-cta" style="width:100%;margin-top:12px;" id="btn-close-options">DONE ✓</button>
-        </div>
-      </div>`
-      : '';
+    // Only slide things in when the page changes, not every time a button on it is tapped
+    const key = `${menuStep}${dressing}`;
+    const modalKey = modal ? modal.slice(0, 80) : '';
+    const enter = key !== menuKey;
+    menuKey = key;
+    rootEl.innerHTML = `<div class="menu page-${menuStep} ${enter ? 'enter' : ''} ${modalKey && modalKey !== openModal ? 'modal-enter' : ''}">${page}${modal}</div>`;
+    openModal = modalKey;
 
-    const layoutClass =
-      menuStep === 'setup'
-        ? 'title-setup-layout'
-        : `title-showcase-layout step-${menuStep}`;
+    const on = (sel, fn) => rootEl.querySelector(sel)?.addEventListener('click', fn);
+    const each = (sel, fn) => rootEl.querySelectorAll(sel).forEach((b) => b.addEventListener('click', () => fn(b)));
+    const again = () => lastTitle && renderTitle(lastTitle);
 
-    rootEl.innerHTML = `
-      <div class="screen-backdrop ${layoutClass}">
-        <div class="panel-card menu-panel">
-          ${innerContent}
-        </div>
-        ${
-          menuStep === 'home' || menuStep === 'driver'
-            ? `<div class="showcase-badge">
-                <span class="showcase-dot" style="background:${profile.color};"></span>
-                <span>${showcaseLine ? `“${escapeHtml(showcaseLine)}”` : `${me.kartName} • ${me.title}`}</span>
-              </div>`
-            : ''
-        }
-        ${helpModalHtml}
-        ${optionsModalHtml}
-        ${postcardsModalHtml}
-      </div>
-    `;
+    // Home
+    const step = (by) => {
+      const at = CAST.findIndex((m) => m.id === profile.rosterId);
+      handlers.onSelectRoster(CAST[(at + by + CAST.length) % CAST.length].id);
+    };
+    on('#btn-racer-prev', () => step(-1));
+    on('#btn-racer-next', () => step(1));
+    on('#btn-change-racer', () => handlers.onOpenDriverPicker?.(false));
+    on('#btn-mode-go', () => handlers.onChooseMode('go'));
+    on('#btn-mode-gp', () => handlers.onChooseMode('gp'));
+    on('#btn-mode-single', () => handlers.onChooseMode('single'));
+    on('#btn-mode-lobby', () => handlers.onChooseMode('lobby'));
 
-    // Global toolbar & modal bindings
-    rootEl.querySelector('#btn-toggle-mute')?.addEventListener('click', () => handlers.onToggleMute());
-    rootEl.querySelector('#btn-toggle-music')?.addEventListener('click', () => handlers.onToggleMusic());
-    rootEl.querySelector('#btn-fullscreen')?.addEventListener('click', () => handlers.onToggleFullscreen?.());
-    rootEl.querySelector('#btn-open-help')?.addEventListener('click', () => handlers.onToggleHelpModal?.(true));
-    rootEl.querySelector('#btn-close-help')?.addEventListener('click', () => handlers.onToggleHelpModal?.(false));
-    rootEl.querySelector('#help-modal')?.addEventListener('click', (e) => {
-      if (e.target.id === 'help-modal') handlers.onToggleHelpModal?.(false);
+    // Racer
+    on('#btn-dress', () => {
+      dressing = !dressing;
+      again();
     });
-    rootEl.querySelector('#btn-open-options')?.addEventListener('click', () => handlers.onToggleOptionsModal?.(true));
-    rootEl.querySelector('#btn-close-options')?.addEventListener('click', () => handlers.onToggleOptionsModal?.(false));
-    rootEl.querySelector('#options-modal')?.addEventListener('click', (e) => {
-      if (e.target.id === 'options-modal') handlers.onToggleOptionsModal?.(false);
+    on('#btn-menu-back', () => {
+      if (!dressing) return handlers.onMenuBack();
+      dressing = false;
+      again();
     });
-
-    // Options modal controls
-    rootEl.querySelector('#opt-smart-steer')?.addEventListener('click', () => handlers.onToggleSmartSteer(!smartSteer));
-    rootEl.querySelector('#opt-auto-accel')?.addEventListener('click', () => handlers.onToggleAutoAccel(!autoAccel));
-    rootEl.querySelector('#opt-music')?.addEventListener('click', () => handlers.onToggleMusic());
-    rootEl.querySelector('#opt-sfx')?.addEventListener('click', () => handlers.onToggleMute());
-    rootEl.querySelector('#btn-reset-records')?.addEventListener('click', (e) => {
-      const btn = e.currentTarget;
-      if (btn.dataset.armed === '1') {
-        handlers.onResetRecords?.();
-      } else {
-        btn.dataset.armed = '1';
-        const lbl = btn.querySelector('#reset-rec-lbl');
-        if (lbl) lbl.textContent = 'Tap again!';
-        btn.classList.add('armed');
-        setTimeout(() => {
-          if (btn?.isConnected) {
-            btn.dataset.armed = '0';
-            btn.classList.remove('armed');
-            if (lbl) lbl.textContent = 'Tap';
-          }
-        }, 3000);
-      }
-    });
-
-    // Home step bindings
-    rootEl.querySelector('#btn-change-racer')?.addEventListener('click', () => handlers.onOpenDriverPicker?.(false));
-    rootEl.querySelector('#btn-mode-gp')?.addEventListener('click', () => handlers.onChooseMode?.('gp'));
-    rootEl.querySelector('#btn-mode-single')?.addEventListener('click', () => handlers.onChooseMode?.('single'));
-    rootEl.querySelector('#btn-mode-tt')?.addEventListener('click', () => handlers.onChooseMode?.('timetrial'));
-    rootEl.querySelector('#btn-mode-practice')?.addEventListener('click', () => handlers.onChooseMode?.('practice'));
-    rootEl.querySelector('#btn-mode-lobby')?.addEventListener('click', () => handlers.onChooseMode?.('lobby'));
-    rootEl.querySelector('#btn-open-postcards')?.addEventListener('click', () => handlers.onTogglePostcardsModal?.(true));
-    rootEl.querySelector('#btn-close-postcards')?.addEventListener('click', () => handlers.onTogglePostcardsModal?.(false));
-    rootEl.querySelector('#postcards-modal')?.addEventListener('click', (e) => {
-      if (e.target.id === 'postcards-modal') handlers.onTogglePostcardsModal?.(false);
-    });
-    rootEl.querySelector('#btn-reset-lessons')?.addEventListener('click', () => handlers.onResetLessons?.());
-    rootEl.querySelector('#btn-easy-steer')?.addEventListener('click', () => handlers.onToggleEasySteer?.());
-
-    // Navigation bindings
-    rootEl.querySelector('#btn-menu-back')?.addEventListener('click', () => handlers.onMenuBack?.());
-    rootEl.querySelector('#btn-menu-next')?.addEventListener('click', () => handlers.onMenuNext?.());
-    rootEl.querySelector('#btn-launch-race')?.addEventListener('click', () => handlers.onLaunchFromSetup?.());
-
-    // Driver step bindings
-    rootEl.querySelectorAll('[data-roster]').forEach((btn) => {
-      btn.addEventListener('click', () => handlers.onSelectRoster(btn.dataset.roster));
-    });
-    rootEl.querySelectorAll('[data-hat]').forEach((btn) => {
-      btn.addEventListener('click', () => handlers.onSelectHat?.(btn.dataset.hat));
-    });
-    rootEl.querySelectorAll('[data-color]').forEach((btn) => {
-      btn.addEventListener('click', () => handlers.onSelectColor(btn.dataset.color));
-    });
+    on('#btn-menu-next', () => handlers.onMenuNext());
+    each('[data-roster]', (b) => handlers.onSelectRoster(b.dataset.roster));
+    each('[data-hat]', (b) => handlers.onSelectHat(b.dataset.hat));
+    each('[data-color]', (b) => handlers.onSelectColor(b.dataset.color));
     rootEl.querySelector('#custom-name-input')?.addEventListener('input', (e) => handlers.onCustomName(e.target.value));
 
-    // Setup step bindings
-    rootEl.querySelectorAll('[data-cc]').forEach((btn) => {
-      btn.addEventListener('click', () => handlers.onSelectSpeedClass(btn.dataset.cc));
+    // Maps
+    each('[data-cc]', (b) => handlers.onSelectSpeedClass(b.dataset.cc));
+    each('[data-mode]', (b) => handlers.onChooseMode(b.dataset.mode));
+    each('[data-track]', (b) => (b.id === 'btn-launch-race' ? handlers.onLaunchFromSetup() : handlers.onSelectTrack(b.dataset.track)));
+    if (isGp) on('#btn-launch-race', () => handlers.onLaunchFromSetup());
+
+    // Settings, help and postcards
+    on('#btn-open-help', () => handlers.onToggleHelpModal(true));
+    on('#btn-close-help', () => handlers.onToggleHelpModal(false));
+    on('#btn-open-options', () => handlers.onToggleOptionsModal(true));
+    on('#btn-close-options', () => handlers.onToggleOptionsModal(false));
+    on('#btn-open-postcards', () => {
+      handlers.onToggleOptionsModal(false);
+      handlers.onTogglePostcardsModal(true);
     });
-    rootEl.querySelectorAll('[data-track]').forEach((btn) => {
-      btn.addEventListener('click', () => handlers.onSelectTrack(btn.dataset.track));
+    on('#btn-close-postcards', () => handlers.onTogglePostcardsModal(false));
+    for (const [id, close] of [['help-modal', 'onToggleHelpModal'], ['options-modal', 'onToggleOptionsModal'], ['postcards-modal', 'onTogglePostcardsModal']]) {
+      on(`#${id}`, (e) => e.target.id === id && handlers[close](false));
+    }
+    on('#opt-smart-steer', () => handlers.onToggleSmartSteer(!smartSteer));
+    on('#opt-auto-accel', () => handlers.onToggleAutoAccel(!autoAccel));
+    on('#opt-music', () => handlers.onToggleMusic());
+    on('#opt-sfx', () => handlers.onToggleMute());
+    on('#opt-turn', () => {
+      viewport.setUpright(!viewport.prefersUpright());
+      again();
     });
+    on('#btn-fullscreen', () => handlers.onToggleFullscreen());
+    on('#btn-reset-lessons', (e) => {
+      handlers.onResetLessons();
+      e.currentTarget.classList.add('on');
+      e.currentTarget.firstElementChild.textContent = 'Tips are back!';
+    });
+    on('#btn-reset-records', (e) => {
+      const btn = e.currentTarget;
+      if (btn.dataset.armed === '1') return handlers.onResetRecords();
+      btn.dataset.armed = '1';
+      btn.classList.add('armed');
+      btn.firstElementChild.textContent = 'Sure? Tap again';
+      setTimeout(() => {
+        btn.dataset.armed = '0';
+        btn.classList.remove('armed');
+        btn.firstElementChild.textContent = 'Wipe best times';
+      }, 3000);
+    });
+  }
+
+  /** Four moving pictures of the controls, so nobody has to read to get going. */
+  function helpMarkup(touch) {
+    const tiles = touch
+      ? [
+          ['<div class="demo demo-steer"><i></i></div>', 'Steer', 'Left thumb, anywhere. You drive by yourself.'],
+          ['<div class="demo demo-drift"><i>DRIFT</i></div>', 'Drift', 'Hold it, turn, then let go for a boost.'],
+          [`<div class="demo demo-item"><i>${renderItemSvg('snowball', 'hlp')}</i></div>`, 'Item', 'Drive through a present, then tap ITEM.'],
+          ['<div class="demo demo-jump"><i>🏎️</i></div>', 'Stunt', 'Tap DRIFT as you leave a ramp.'],
+        ]
+      : [
+          ['<div class="demo"><kbd>←</kbd><kbd>→</kbd></div>', 'Steer', 'Arrow keys or A and D. Hold ↑ to go.'],
+          ['<div class="demo"><kbd>Shift</kbd></div>', 'Drift', 'Hold it, turn, then let go for a boost.'],
+          ['<div class="demo"><kbd>Space</kbd></div>', 'Item', 'Drive through a present, then press it.'],
+          ['<div class="demo demo-jump"><i>🏎️</i></div>', 'Stunt', 'Press Shift as you leave a ramp.'],
+        ];
+    return `
+      <div class="modal-overlay" id="help-modal">
+        <div class="sheet modal-card">
+          <div class="sheet-head"><h2>How to play</h2></div>
+          <div class="help-grid">
+            ${tiles.map(([art, title, text]) => `<div class="help-tile">${art}<strong>${title}</strong><small>${text}</small></div>`).join('')}
+          </div>
+          <button class="big-btn is-go is-plain" id="btn-close-help"><strong>GOT IT!</strong></button>
+        </div>
+      </div>`;
+  }
+
+  /** The picture of a map, up the moment it is chosen, while the phone builds the real thing. */
+  function showCover(trackId) {
+    const t = TRACK_DEFINITIONS.find((d) => d.id === trackId) || TRACK_DEFINITIONS[0];
+    cover?.remove();
+    cover = document.createElement('div');
+    cover.className = 'cover';
+    cover.innerHTML = `
+      ${makeTrackThumbSvg(t.id)}
+      <div class="show-title"><span class="show-tag">Get ready!</span><b>${escapeHtml(t.name)}</b><span class="show-line">${escapeHtml(t.subtitle)}</span></div>
+      <i class="cover-wheel"></i>`;
+    rootEl.parentElement.appendChild(cover);
+  }
+
+  function hideCover() {
+    const old = cover;
+    cover = null;
+    if (!old) return;
+    old.classList.add('gone');
+    setTimeout(() => old.remove(), 400);
+  }
+
+  /** The loading screen in index.html has done its job. */
+  function liftSplash() {
+    const el = document.getElementById('splash');
+    if (!el) return;
+    el.classList.add('gone');
+    setTimeout(() => el.remove(), 400);
   }
 
   /** Point a phone's camera at it to join. Only useful once the game is on a real web address. */
@@ -1213,25 +1200,19 @@ export function createUIManager(rootEl, handlers) {
     const aiFillCount = Math.max(0, 8 - (players?.length || 0));
 
     rootEl.innerHTML = `
-      <div class="screen-backdrop">
-        <div class="panel-card" style="max-width:660px;">
-          <div class="title-header">
-            <div>
-              <div class="brand-badge">📡 Online Play Together</div>
-              <h2 class="game-title" style="font-size:28px;">FAMILY ROOM</h2>
-            </div>
-            <button class="btn btn-sm btn-back" id="btn-lobby-back">← Back</button>
+      <div class="menu page-lobby">
+        <div class="sheet lobby-sheet ${isConnected && players?.length ? `is-${role}` : ''}">
+          <div class="sheet-head">
+            <button class="round-btn" id="btn-lobby-back" aria-label="Back">${icon('left')}</button>
+            <h2>Family room</h2>
           </div>
 
           ${
             !isConnected && profile
-              ? `<button class="racer-banner-btn" id="btn-lobby-change-racer" style="margin-bottom:10px;">
-                  <span class="racer-banner-avatar">${driverFace(profile)}</span>
-                  <span class="racer-banner-info">
-                    <span class="racer-banner-label">PLAYING AS</span>
-                    <span class="racer-banner-name">${escapeHtml(profile.name)}</span>
-                  </span>
-                  <span class="racer-banner-cta">Change Racer ›</span>
+              ? `<button class="nameplate" id="btn-lobby-change-racer" style="--kart:${profile.color}">
+                  <span class="nameplate-face">${driverFace(profile)}</span>
+                  <span class="nameplate-text"><b>${escapeHtml(profile.name)}</b><small>${castOf(profile).kartName}</small></span>
+                  <span class="nameplate-cta">${icon('brush')}</span>
                 </button>`
               : ''
           }
@@ -1248,15 +1229,14 @@ export function createUIManager(rootEl, handlers) {
               : !isConnected
               ? `
             <div class="lobby-split-grid">
-              <div class="hud-pill lobby-action-card">
-                <div class="section-label" style="margin-top:0;">Start a Room</div>
-                <p style="font-size:12.5px;color:#cbd5e1;margin:0 0 12px;">Create a 4-letter code &amp; invite family on Wi-Fi or mobile.</p>
-                <button class="btn btn-primary" style="width:100%;" id="btn-host-room">🎄 Host Room</button>
-              </div>
-              <div class="hud-pill lobby-action-card">
-                <div class="section-label" style="margin-top:0;">Join a Room</div>
+              <button class="big-btn is-go" id="btn-host-room">
+                <span class="big-btn-icon">${makeModeIconSvg('lobby')}</span>
+                <span class="big-btn-text"><strong>START A ROOM</strong><small>Then send everyone the link</small></span>
+              </button>
+              <div class="lobby-action-card">
+                <div class="section-label">Got a code?</div>
                 <input id="join-code-input" class="text-input lobby-code-input" type="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="4" placeholder="CODE" value="${escapeHtml(prefillCode || '')}" />
-                <button class="btn btn-ice" style="width:100%;" id="btn-join-room">🚀 Join Room</button>
+                <button class="btn btn-ice" id="btn-join-room">Join</button>
               </div>
             </div>
           `
@@ -1271,10 +1251,10 @@ export function createUIManager(rootEl, handlers) {
             <div class="room-code-box ${role === 'host' ? 'hosting' : ''}">
               ${role === 'host' ? inviteQr(roomCode) : ''}
               <div>
-                <div style="font-size:11px;font-weight:800;color:#93c5fd;text-transform:uppercase;letter-spacing:0.08em;">Room Code</div>
+                <div class="section-label">Room code</div>
                 <div class="room-code-value" id="room-code-display">${roomCode}</div>
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <div class="room-buttons">
                 <button class="btn btn-gold ${role === 'host' ? '' : 'btn-sm'}" id="btn-copy-invite">🔗 Send Invite Link</button>
                 <button class="btn btn-sm" id="btn-leave-room">Leave</button>
               </div>
@@ -1285,10 +1265,10 @@ export function createUIManager(rootEl, handlers) {
               ${players
                 .map(
                   (p, i) => `
-                <div class="lobby-slot ${p.id === localId ? 'me' : ''}" ${p.id === localId ? 'id="btn-lobby-change-racer" role="button" tabindex="0"' : ''}>
+                <div class="lobby-slot ${p.id === localId ? 'me' : ''} ${p.away ? 'is-away' : ''}" ${p.id === localId ? 'id="btn-lobby-change-racer" role="button" tabindex="0"' : ''}>
                   <span class="lobby-avatar">${driverFace(p)}</span>
-                  <span>${escapeHtml(p.name)}</span>
-                  ${p.id === localId ? '<span class="host-tag swap-tag">SWAP</span>' : p.isHost ? '<span class="host-tag">HOST</span>' : ''}
+                  <span class="lobby-name">${escapeHtml(p.name)}</span>
+                  ${p.away ? '<span class="host-tag away-tag">AWAY</span>' : p.id === localId ? '<span class="host-tag swap-tag">SWAP</span>' : p.isHost ? '<span class="host-tag">HOST</span>' : ''}
                 </div>
               `
                 )
@@ -1298,29 +1278,23 @@ export function createUIManager(rootEl, handlers) {
             ${
               role === 'host'
                 ? `
-              <div class="section-label">Pick a Track (${speedClass})</div>
-              <div class="track-grid-art lobby-tracks" style="margin-bottom:12px;">
+              <div class="lobby-tracks">
                 ${TRACK_DEFINITIONS.map(
                   (t) => `
-                  <button class="track-card-art ${trackId === t.id ? 'active' : ''}" data-lobby-track="${t.id}">
-                    <div class="track-thumb-wrap">
-                      ${makeTrackThumbSvg(t.id, `lcard-${t.id}`)}
-                      <span class="track-ribbon">${trackId === t.id ? '✓ PICKED' : t.difficulty}</span>
-                    </div>
-                    <div class="track-card-body">
-                      <div class="track-card-title">${t.shortName}</div>
-                    </div>
+                  <button class="map-card ${trackId === t.id ? 'active' : ''}" data-lobby-track="${t.id}">
+                    ${makeTrackThumbSvg(t.id)}
+                    <span class="map-name"><b>${t.shortName}</b></span>
                   </button>
                 `
                 ).join('')}
               </div>
               <div class="results-actions">
-                <button class="btn btn-primary" style="flex:1;" id="btn-lobby-start-single">🏁 Start Race</button>
-                <button class="btn btn-gold" style="flex:1;" id="btn-lobby-start-gp">🏆 Start 3-Race Cup</button>
+                <button class="big-btn is-go is-plain" id="btn-lobby-start-single"><strong>START!</strong></button>
+                <button class="big-btn is-cup is-plain" id="btn-lobby-start-gp"><strong>3-RACE CUP</strong></button>
               </div>
             `
                 : `
-              <div class="invite-card"><b>🎉 You're in!</b><span>${escapeHtml(players.find((p) => p.isHost)?.name || 'The host')} will start the race. Turn your phone sideways and get comfy.</span></div>
+              <div class="invite-card"><b>🎉 You're in!</b><span>${escapeHtml(players.find((p) => p.isHost)?.name || 'The host')} will start the race. <span class="turn-line">Turn your phone sideways and get comfy.</span></span></div>
             `
             }
           `
@@ -1412,30 +1386,36 @@ export function createUIManager(rootEl, handlers) {
     clearTimeout(dischargeTimer);
     clearTimeout(screenFlashTimer);
     clearTimeout(flashTimerId);
-    clearTimeout(rankPopTimer);
     lastPlayerRank = 0;
+    poppedRank = 0;
+    aroundUntil = 0;
+    aroundX = 0;
+    aroundY = 0;
+    lastDrifting = false;
+    lastTier = 0;
+    driftShown = [0, 0, 0];
+    lastTip = '';
+    lastThreat = '';
     minimapCssW = 0;
     minimapCourse = null;
     minimapDrawnAt = 0;
 
-    const { trackName, totalLaps, speedClass, smartSteer, muted, musicEnabled, autoAccel, showTouchControls, input, netRole = 'offline' } =
+    const { trackName, totalLaps, speedClass, smartSteer, muted, musicEnabled, autoAccel, showTouchControls, input, netRole = 'offline', solo = false } =
       config;
     const online = netRole !== 'offline';
+    hasTouch = Boolean(showTouchControls);
 
     rootEl.innerHTML = `
       <div id="item-screen-fx" class="item-screen-fx" aria-hidden="true"></div>
-      <div class="hud-layer">
+      <div class="hud-layer ${solo ? 'is-solo' : ''}">
         <div class="hud-top-row">
           <div class="hud-left-cluster">
-            <div class="hud-pill hud-status-card">
-              <div class="pos-lap-row">
-                <div class="hud-pos" id="hud-pos" data-rank="1"><span class="pos-num">1</span><sup class="pos-suf">st</sup> <small>/ 8</small></div>
-                <div class="hud-lap" id="hud-lap">LAP 1/${totalLaps}</div>
-              </div>
-              <div class="hud-sub-stats">
-                <span class="hud-coins" id="hud-coins">🪙 0/10</span>
-                <span class="hud-timer" id="hud-timer">0:00.0</span>
-                <span class="hud-track-tag">${escapeHtml(trackName)} • ${speedClass}</span>
+            <div class="hud-status-card">
+              <div class="hud-pos" id="hud-pos" data-rank="1"><span class="pos-num">1</span><sup class="pos-suf">st</sup></div>
+              <div class="hud-chips">
+                <span class="hud-chip hud-lap" id="hud-lap">LAP 1/${totalLaps}</span>
+                <span class="hud-chip hud-coins" id="hud-coins"><i class="coin"></i><b id="hud-coin-count">0</b></span>
+                <span class="hud-chip hud-timer" id="hud-timer">0:00.0</span>
               </div>
             </div>
             <div class="hud-say" id="hud-say" aria-live="off"></div>
@@ -1453,8 +1433,6 @@ export function createUIManager(rootEl, handlers) {
               <span class="item-charge-badge hidden" id="hud-item-charges">×3</span>
             </div>
             <div class="item-name-tag hidden" id="hud-item-name"></div>
-            <div class="warning-pill hidden" id="hud-warning">⚠️ INCOMING!</div>
-            <div class="wrong-way-pill hidden" id="hud-wrong-way">↺ WRONG WAY!</div>
           </div>
 
           <div class="hud-right-cluster">
@@ -1464,7 +1442,7 @@ export function createUIManager(rootEl, handlers) {
               <button class="hud-tool-btn ${autoAccel ? 'active' : ''}" id="hud-auto-btn" title="Auto-Accelerate">A</button>
               <button class="hud-tool-btn ${musicEnabled ? 'active' : ''}" id="hud-music-btn" title="Toggle Music">🎵</button>
               <button class="hud-tool-btn" id="hud-mute-btn" title="Toggle Sound">${muted ? '🔇' : '🔊'}</button>
-              <button class="hud-tool-btn hud-pause" id="hud-pause-btn" title="Pause">⏸</button>
+              <button class="hud-tool-btn hud-pause" id="hud-pause-btn" aria-label="Pause">${icon('pause')}</button>
             </div>
             <div class="minimap-card">
               <canvas id="minimap-canvas" width="220" height="220"></canvas>
@@ -1472,7 +1450,21 @@ export function createUIManager(rootEl, handlers) {
           </div>
         </div>
 
-        <div class="action-toast hidden" id="action-toast"></div>
+        <div class="hud-danger hidden" id="hud-danger"></div>
+        <div class="hud-low">
+          <div class="warning-pill hidden" id="hud-warning"></div>
+          <div class="action-toast hidden" id="action-toast"></div>
+        </div>
+        <div class="wrong-way-pill hidden" id="hud-wrong-way">${icon('restart')} WRONG WAY!</div>
+
+        <!-- Rides along with the player's kart, where their eyes already are -->
+        <div class="hud-around" id="hud-around">
+          <div class="drift-meter" id="drift-meter-bg" data-tier="0"><i><b></b></i><i><b></b></i><i><b></b></i></div>
+          <div class="rank-pop" id="hud-rank-pop"></div>
+          <div class="item-pop" id="hud-item-pop"></div>
+        </div>
+
+        <div class="hud-tip" id="hud-tip"></div>
 
         <div class="center-banner hidden" id="center-banner">
           <div class="banner-big" id="banner-big">3</div>
@@ -1483,9 +1475,6 @@ export function createUIManager(rootEl, handlers) {
         </div>
 
         <div class="speed-cluster">
-          <div class="drift-meter-bg" id="drift-meter-bg">
-            <div class="drift-meter-fill" id="drift-meter-fill"></div>
-          </div>
           <div class="speed-pill">
             <span class="speed-val" id="hud-speed">0</span>
             <span class="speed-unit">KM/H</span>
@@ -1513,21 +1502,24 @@ export function createUIManager(rootEl, handlers) {
         </div>
       </div>
 
-      <div class="screen-backdrop hidden" id="pause-overlay">
-        <div class="panel-card pause-card">
-          <h2 class="game-title" style="font-size:30px;margin-bottom:12px;">${online ? 'MENU' : 'PAUSED'}</h2>
-          ${online ? '<p style="font-size:13px;margin:0 0 10px;">The race is still running!</p>' : ''}
-          <div class="pause-buttons">
-            <button class="btn btn-primary" id="btn-resume">▶ Resume Race</button>
-            ${netRole === 'guest' ? '' : '<button class="btn btn-ice" id="btn-restart">↻ Restart Track</button>'}
-            <div class="pause-options">
-              <button class="btn" id="btn-pause-smart">Steering help: ${smartSteer ? 'ON' : 'OFF'}</button>
-              <button class="btn" id="btn-pause-auto">Auto-drive: ${autoAccel ? 'ON' : 'OFF'}</button>
-              <button class="btn" id="btn-pause-music">Music: ${musicEnabled ? 'ON' : 'OFF'}</button>
-              <button class="btn" id="btn-pause-mute">Sound: ${muted ? 'OFF' : 'ON'}</button>
-              ${viewport.canTurn() ? `<button class="btn" id="btn-pause-turn">Screen: ${viewport.prefersUpright() ? 'UPRIGHT' : 'SIDEWAYS'}</button>` : ''}
-            </div>
-            <button class="btn" id="btn-quit-title">🏠 Quit to Title</button>
+      <div class="menu page-pause hidden" id="pause-overlay">
+        <div class="sheet pause-card">
+          <div class="sheet-head"><h2>${online ? 'Menu' : 'Paused'}</h2>${online ? '<span class="pause-note">The race is still on!</span>' : ''}</div>
+          <button class="big-btn is-go is-plain" id="btn-resume"><strong>KEEP RACING!</strong></button>
+          <div class="pause-row">
+            ${netRole === 'guest' ? '' : `<button class="pill-btn" id="btn-restart">${icon('restart')}<span>Start again</span></button>`}
+            <button class="pill-btn" id="btn-quit-title">${icon('home')}<span>Home</span></button>
+          </div>
+          <div class="options-list">
+            ${[
+              ['btn-pause-smart', 'Steering help'],
+              ['btn-pause-auto', 'Drives by itself'],
+              ['btn-pause-music', 'Music'],
+              ['btn-pause-mute', 'Sound'],
+              ...(viewport.canTurn() ? [['btn-pause-turn', 'Sideways races']] : []),
+            ]
+              .map(([id, label]) => `<button class="opt-row" id="${id}" role="switch"><span>${label}</span><i class="switch"></i></button>`)
+              .join('')}
           </div>
         </div>
       </div>
@@ -1551,8 +1543,14 @@ export function createUIManager(rootEl, handlers) {
       wrongWay: rootEl.querySelector('#hud-wrong-way'),
       toast: rootEl.querySelector('#action-toast'),
       speed: rootEl.querySelector('#hud-speed'),
-      driftBg: rootEl.querySelector('#drift-meter-bg'),
-      driftFill: rootEl.querySelector('#drift-meter-fill'),
+      coinCount: rootEl.querySelector('#hud-coin-count'),
+      danger: rootEl.querySelector('#hud-danger'),
+      around: rootEl.querySelector('#hud-around'),
+      drift: rootEl.querySelector('#drift-meter-bg'),
+      driftFills: [...rootEl.querySelectorAll('#drift-meter-bg b')],
+      rankPop: rootEl.querySelector('#hud-rank-pop'),
+      itemPop: rootEl.querySelector('#hud-item-pop'),
+      tip: rootEl.querySelector('#hud-tip'),
       banner: rootEl.querySelector('#center-banner'),
       bannerBig: rootEl.querySelector('#banner-big'),
       bannerSub: rootEl.querySelector('#banner-sub'),
@@ -1612,25 +1610,25 @@ export function createUIManager(rootEl, handlers) {
   function updateHUD(player, racers, track, state) {
     if (currentScreen !== 'race' || !player) return;
 
-    // Position badge with rank-tiered metallic gradient styling + overtake pop
-    if (hudEls.pos) {
-      const rank = player.rank || 1;
+    const now = performance.now();
+
+    // Place, top left, and a pop beside the kart once a change has stuck for a moment
+    const rank = player.rank || 1;
+    if (hudEls.pos && rank !== lastPlayerRank) {
       const parts = formatOrdinalParts(rank);
-      const rankBucket = rank === 1 ? '1' : rank === 2 ? '2' : rank === 3 ? '3' : 'other';
-      if (rank !== lastPlayerRank) {
-        hudEls.pos.dataset.rank = rankBucket;
-        hudEls.pos.innerHTML = `<span class="pos-num">${parts.num}</span><sup class="pos-suf">${parts.suffix}</sup> <small>/ ${racers.length}</small>`;
-      }
-      if (lastPlayerRank > 0 && rank !== lastPlayerRank && !state?.isIntro) {
-        hudEls.pos.classList.remove('pos-up', 'pos-down');
-        void hudEls.pos.offsetWidth;
-        hudEls.pos.classList.add(rank < lastPlayerRank ? 'pos-up' : 'pos-down');
-        clearTimeout(rankPopTimer);
-        rankPopTimer = setTimeout(() => {
-          hudEls.pos?.classList.remove('pos-up', 'pos-down');
-        }, 520);
-      }
+      hudEls.pos.dataset.rank = String(Math.min(rank, 4));
+      hudEls.pos.innerHTML = `<span class="pos-num">${parts.num}</span><sup class="pos-suf">${parts.suffix}</sup>`;
+      if (lastPlayerRank > 0 && !state?.isIntro) replay(hudEls.pos, rank < lastPlayerRank ? 'pos-up' : 'pos-down', ['pos-up', 'pos-down']);
       lastPlayerRank = rank;
+      rankSince = now;
+    }
+    if (rank !== poppedRank && now - rankSince > 350) {
+      if (poppedRank > 0 && state?.raceTime > 3 && !player.finished) {
+        hudEls.rankPop.textContent = `${rank < poppedRank ? '▲' : '▼'} ${formatOrdinal(rank)}`;
+        replay(hudEls.rankPop, rank < poppedRank ? 'go-up' : 'go-down', ['go-up', 'go-down']);
+        aroundUntil = now + 1400;
+      }
+      poppedRank = rank;
     }
 
     if (hudEls.timer) {
@@ -1641,13 +1639,14 @@ export function createUIManager(rootEl, handlers) {
     }
 
     if (hudEls.lap) {
-      const displayLap = Math.min(track.laps, player.lap);
-      setText(hudEls.lap, `LAP ${displayLap}/${track.laps}`);
+      const last = player.lap >= track.laps;
+      setText(hudEls.lap, last && track.laps > 1 ? 'FINAL LAP' : `LAP ${player.lap}/${track.laps}`);
+      setData(hudEls.lap, 'last', last ? '1' : '');
     }
 
     if (hudEls.coins) {
       const c = player.coins || 0;
-      setText(hudEls.coins, `🪙 ${c}/10`);
+      setText(hudEls.coinCount, String(c));
       if (lastCoinCount >= 0 && c > lastCoinCount) {
         hudEls.coins.classList.add('pop');
         clearTimeout(flashTimerId);
@@ -1661,18 +1660,54 @@ export function createUIManager(rootEl, handlers) {
       setText(hudEls.speed, String(kmh));
     }
 
-    // Drift charge bar (sourced strictly from PHYSICS tuning thresholds)
-    if (hudEls.driftBg && hudEls.driftFill) {
-      if (player.drifting && player.spinTimer <= 0) {
-        hudEls.driftBg.classList.add('visible');
-        const pct = Math.min(100, (player.driftCharge / PHYSICS.TIER3_TIME) * 100);
-        hudEls.driftFill.style.width = `${pct}%`;
-        const colors = ['#e0f2fe', '#38bdf8', '#fb923c', '#d946ef'];
-        hudEls.driftFill.style.background = colors[player.driftTier] || '#e0f2fe';
-      } else {
-        hudEls.driftBg.classList.remove('visible');
+    // Drift charge: three bars under the kart, one for each size of boost
+    const drifting = Boolean(player.drifting) && !(player.spinTimer > 0);
+    if (drifting !== lastDrifting) {
+      lastDrifting = drifting;
+      hudEls.drift.classList.toggle('visible', drifting);
+      if (!drifting && lastTier) aroundUntil = now + 300;
+    }
+    if (drifting) {
+      const tier = player.driftTier || 0;
+      if (tier !== lastTier) {
+        lastTier = tier;
+        setData(hudEls.drift, 'tier', String(tier));
+        if (tier) replay(hudEls.drift, 'tier-up');
+      }
+      for (let i = 0; i < 3; i++) {
+        const from = DRIFT_STEPS[i];
+        const full = Math.round(20 * Math.min(1, Math.max(0, (player.driftCharge - from) / (DRIFT_STEPS[i + 1] - from))));
+        if (full === driftShown[i]) continue;
+        driftShown[i] = full;
+        hudEls.driftFills[i].style.transform = `scaleX(${full / 20})`;
+      }
+    } else if (lastTier) {
+      lastTier = 0;
+      setData(hudEls.drift, 'tier', '0');
+    }
+
+    // The things around the kart follow it, but only while there is something to see
+    if (state?.kartAt && (drifting || now < aroundUntil)) {
+      const x = Math.round((0.5 + 0.5 * Math.max(-0.3, Math.min(0.12, state.kartAt.x))) * viewport.width()); // clear of the buttons
+      const y = Math.round((0.5 - 0.5 * Math.max(-0.45, Math.min(0.2, state.kartAt.y))) * viewport.height());
+      if (Math.abs(x - aroundX) > 1 || Math.abs(y - aroundY) > 1) {
+        aroundX = x;
+        aroundY = y;
+        hudEls.around.style.transform = `translate(${x}px, ${y}px)`;
       }
     }
+
+    if (hudEls.tip && (state.tip || '') !== lastTip) {
+      lastTip = state.tip || '';
+      setData(hudEls.touch, 'tip', lastTip); // rings the button the tip is about
+      setData(hudEls.tip, 'at', lastTip);
+      if (lastTip) {
+        hudEls.tip.textContent = TIPS[hasTouch ? 'touch' : 'keys'][lastTip];
+        replay(hudEls.tip, 'show');
+      } else hudEls.tip.classList.remove('show');
+    }
+    // During the countdown the button to hold glows when it is time to hold it
+    setData(hudEls.touch, 'rev', state.isIntro && !lastTip && (state.bannerText === '2' || state.bannerText === '1') ? '1' : '');
 
     // Item Box + Slot-Machine Roulette + Lock-in Pop + Item Use Discharge
     const isRoulette = (player.rouletteTimer || 0) > 0;
@@ -1735,6 +1770,9 @@ export function createUIManager(rootEl, handlers) {
         // Fire golden starburst lock-in bounce the instant roulette finishes!
         if (lastRouletteActive) {
           triggerLockInJuice();
+          hudEls.itemPop.innerHTML = `${renderItemSvg(activeItem, 'pop')}<b>${escapeHtml(it?.name || '')}</b>`;
+          replay(hudEls.itemPop, 'show');
+          aroundUntil = now + 1500;
         }
 
         if (activeItem === 'triple_cocoa' && activeCharges > 0) {
@@ -1810,17 +1848,13 @@ export function createUIManager(rootEl, handlers) {
       hudEls.screenFx.classList.toggle('star-prism-active', starOn);
     }
 
-    // Incoming Threat Warning (Snowball / Blue Shell!)
-    if (hudEls.warning) {
-      if (player.incomingWarning === 'blueshell') {
-        setText(hudEls.warning, '🔔 LAST ORDERS INCOMING!');
-        hudEls.warning.classList.remove('hidden');
-      } else if (player.incomingWarning === 'snowball') {
-        setText(hudEls.warning, '⚠️ SNOWBALL INCOMING!');
-        hudEls.warning.classList.remove('hidden');
-      } else {
-        hudEls.warning.classList.add('hidden');
-      }
+    // Something is coming up behind: red glow along the bottom edge, and what it is
+    const threat = player.incomingWarning || '';
+    if (hudEls.warning && threat !== lastThreat) {
+      lastThreat = threat;
+      if (threat) hudEls.warning.innerHTML = `${renderItemSvg(threat, 'wrn')}<b>${threat === 'blueshell' ? 'LAST ORDERS BELL!' : 'SNOWBALL BEHIND!'}</b>`;
+      hudEls.warning.classList.toggle('hidden', !threat);
+      hudEls.danger.classList.toggle('hidden', !threat);
     }
 
     // Wrong-Way Guard Pill
@@ -1854,6 +1888,8 @@ export function createUIManager(rootEl, handlers) {
           lastBannerKey = key;
           setText(hudEls.bannerBig, state.bannerText);
           setText(hudEls.bannerSub, state.bannerSub || '');
+          // Only the countdown and the finish get the middle of the screen. Laps go in the sky.
+          setData(hudEls.banner, 'kind', state.isIntro || state.bannerText === 'GO!' ? 'count' : player.finished ? 'finish' : 'lap');
           hudEls.bannerBig.style.animation = 'none';
           void hudEls.bannerBig.offsetWidth;
           hudEls.bannerBig.style.animation = '';
@@ -1862,7 +1898,7 @@ export function createUIManager(rootEl, handlers) {
           const showRev = state.isIntro;
           hudEls.revWrap.classList.toggle('hidden', !showRev);
           if (showRev) {
-            hudEls.revFill.style.width = `${Math.min(100, Math.round((player.rocketRev || 0) * 100))}%`;
+            setStyle(hudEls.revFill, 'transform', `scaleX(${Math.round(Math.min(1, player.rocketRev || 0) * 40) / 40})`);
           }
         }
       } else {
@@ -1880,11 +1916,12 @@ export function createUIManager(rootEl, handlers) {
     if (hudEls.autoBtn) hudEls.autoBtn.classList.toggle('active', Boolean(state.autoAccel));
     if (hudEls.smartBtn) hudEls.smartBtn.classList.toggle('smart-active', Boolean(state.smartSteer));
     if (state.paused) {
-      setText(hudEls.pauseAutoBtn, `Auto-drive: ${state.autoAccel ? 'ON' : 'OFF'}`);
-      setText(hudEls.pauseSmartBtn, `Steering help: ${state.smartSteer ? 'ON' : 'OFF'}`);
-      setText(hudEls.pauseMusicBtn, `Music: ${state.musicEnabled ? 'ON' : 'OFF'}`);
-      setText(hudEls.pauseMuteBtn, `Sound: ${state.muted ? 'OFF' : 'ON'}`);
-      setText(hudEls.pauseTurnBtn, `Screen: ${viewport.prefersUpright() ? 'UPRIGHT' : 'SIDEWAYS'}`);
+      const flip = (el, on) => el && el.classList.toggle('on', Boolean(on));
+      flip(hudEls.pauseAutoBtn, state.autoAccel);
+      flip(hudEls.pauseSmartBtn, state.smartSteer);
+      flip(hudEls.pauseMusicBtn, state.musicEnabled);
+      flip(hudEls.pauseMuteBtn, !state.muted);
+      flip(hudEls.pauseTurnBtn, !viewport.prefersUpright());
     }
     if (hudEls.touchGasBtn) hudEls.touchGasBtn.classList.toggle('hidden', Boolean(state.autoAccel));
     hudEls.touch?.classList.toggle('done', Boolean(player.finished));
@@ -1900,7 +1937,6 @@ export function createUIManager(rootEl, handlers) {
     }
 
     // The map is redrawn often enough to look live, not on every frame
-    const now = performance.now();
     if (now - minimapDrawnAt > (LIGHT ? 90 : 45)) {
       minimapDrawnAt = now;
       drawMinimap(track, racers, player.id, state?.mapEntities || state?.items || null);
@@ -2382,97 +2418,70 @@ export function createUIManager(rootEl, handlers) {
   function renderResults(resultState) {
     hideShow();
     currentScreen = 'results';
-    const { trackName, speedClass, racers, localId, isGrandPrix, gpRaceIndex, gpTotals, canAdvance, isRoomHost, newRecord, newBestLap, storyText } = resultState;
-    const isLastGpRace = isGrandPrix && gpRaceIndex >= 2;
+    const { trackName, racers, localId, isGrandPrix, gpRaceIndex, gpTotals, canAdvance, isRoomHost, newRecord, newBestLap, storyText, hostName } = resultState;
+    const isLastGpRace = isGrandPrix && gpRaceIndex >= TRACK_DEFINITIONS.length - 1;
     const localIdx = racers.findIndex((r) => r.id === localId);
     const localPos = localIdx >= 0 ? localIdx + 1 : racers.length;
-    // The winner gloats, and either you or whoever came last makes excuses
-    const second = localIdx > 0 ? racers[localIdx] : racers[racers.length - 1];
-    const quips = [
-      { r: racers[0], line: pickLine(racers[0], 'win'), tag: '1st' },
-      { r: second, line: pickLine(second, localIdx > 0 && localPos <= 3 ? 'win' : 'lose'), tag: formatOrdinal(racers.indexOf(second) + 1) },
-    ].filter((q) => q.r);
-    const rankHero =
-      localPos === 1
-        ? '🥇 1ST PLACE!'
-        : localPos === 2
-        ? '🥈 2ND PLACE!'
-        : localPos === 3
-        ? '🥉 3RD PLACE!'
-        : `🏁 ${formatOrdinal(localPos).toUpperCase()} PLACE!`;
+    const me = racers[localIdx];
+    // You get the last word, unless somebody else won
+    const quips = [racers[0], me].filter((r, i, all) => r && all.indexOf(r) === i);
+    const place = formatOrdinalParts(localPos);
+    const total = (r) => gpTotals?.[r.id] ?? 0;
+    const cupLeader = isGrandPrix ? Math.max(...racers.map(total)) : 0;
+    const extra = [
+      newRecord ? '🏆 New record!' : '',
+      newBestLap ? '⚡ Best lap ever!' : '',
+      storyText ? escapeHtml(storyText) : '',
+    ].filter(Boolean).slice(0, 2);
+
+    const next = isLastGpRace ? 'PRIZE-GIVING!' : isGrandPrix ? `NEXT: ${escapeHtml(TRACK_DEFINITIONS[gpRaceIndex + 1].shortName).toUpperCase()}` : '';
+    const buttons = !canAdvance
+      ? `<div class="status-banner">${escapeHtml(hostName || 'The host')} picks what is next...</div>`
+      : isGrandPrix
+      ? `<button class="big-btn is-cup is-plain" id="btn-results-next"><strong>${next}</strong></button>`
+      : isRoomHost
+      ? `<button class="big-btn is-go is-plain" id="btn-results-room"><strong>PICK NEXT RACE</strong></button>
+         <button class="pill-btn is-stack" id="btn-results-rematch">${icon('restart')}<span>Again</span></button>`
+      : `<button class="big-btn is-go is-plain" id="btn-results-nextmap"><strong>NEXT MAP</strong></button>
+         <button class="pill-btn is-stack" id="btn-results-rematch">${icon('restart')}<span>Again</span></button>
+         <button class="pill-btn is-stack" id="btn-results-tracks">${icon('map')}<span>Maps</span></button>`;
 
     rootEl.innerHTML = `
-      <div class="screen-backdrop">
-        <div class="panel-card" style="max-width:670px;">
-          <div class="title-header">
-            <div>
-              <div class="brand-badge">${isGrandPrix ? `🏆 Grand Prix (${speedClass}) — Race ${gpRaceIndex + 1} of 3` : `${rankHero} • ${speedClass}`}</div>
-              <h2 class="game-title" style="font-size:28px;">${escapeHtml(trackName)}</h2>
-              ${storyText ? `<div style="font-size:13px;font-weight:700;color:#fef08a;margin-top:4px;">${escapeHtml(storyText)}</div>` : ''}
-              ${
-                newRecord || newBestLap
-                  ? `<div class="record-banners">
-                      ${newRecord ? '<span class="record-banner record-time">🏆 NEW FAMILY TRACK RECORD!</span>' : ''}
-                      ${newBestLap ? '<span class="record-banner record-lap">⚡ NEW BEST LAP RECORD!</span>' : ''}
-                    </div>`
-                  : ''
-              }
+      <div class="menu page-results enter">
+        <div class="sheet results-sheet">
+          <div class="results-you">
+            <div class="results-where">${isGrandPrix ? `Race ${gpRaceIndex + 1} of ${TRACK_DEFINITIONS.length}` : escapeHtml(trackName)}</div>
+            <div class="results-place" data-rank="${Math.min(localPos, 4)}"><b>${place.num}</b><sup>${place.suffix}</sup>${localPos <= 3 ? `<i>${['🥇', '🥈', '🥉'][localPos - 1]}</i>` : ''}</div>
+            ${extra.length ? `<div class="results-story">${extra.map((t) => `<span>${t}</span>`).join('')}</div>` : ''}
+            <div class="quip-row">
+              ${quips.map((r) => `<div class="quip">${driverFace(r)}<span class="say-bubble">${escapeHtml(pickLine(r, racers.indexOf(r) < 3 ? 'win' : 'lose'))}</span></div>`).join('')}
+            </div>
+            <div class="results-actions">
+              ${buttons}
+              <button class="pill-btn is-stack" id="btn-results-title">${icon('home')}<span>Home</span></button>
             </div>
           </div>
-
-          <div class="quip-row">
-            ${quips.map(({ r, line, tag }) => `<div class="quip">${driverFace(r)}<span class="say-bubble"><b>${escapeHtml(r.name)} <i>${tag}</i></b>${escapeHtml(line)}</span></div>`).join('')}
-          </div>
-
-          <table class="results-table">
-            <thead>
-              <tr>
-                <th>Pos</th>
-                <th>Driver</th>
-                <th>Time</th>
-                <th>Best Lap</th>
-                ${isGrandPrix ? '<th>+Pts</th><th>Cup</th>' : ''}
-              </tr>
-            </thead>
-            <tbody>
-              ${racers
-                .map((r, idx) => {
-                  const pos = idx + 1;
-                  const ptsEarned = GP_POINTS[idx] || 1;
-                  const totalPts = gpTotals?.[r.id] ?? ptsEarned;
-                  const posClass = pos <= 3 ? `rank-badge rank-${pos}` : 'rank-badge';
-                  return `
-                  <tr class="${r.id === localId ? 'is-player' : ''}">
-                    <td><span class="${posClass}">${formatOrdinal(pos)}</span></td>
-                    <td>
-                      <span class="result-face">${driverFace(r)}</span>
-                      ${escapeHtml(r.name)}
-                    </td>
-                    <td>${r.finished && r.finishTime != null ? formatRaceTime(r.finishTime) : (r.classified ? `<span style="color:#94a3b8;">Classified (S${r.lastSector || 1})</span>` : '—')}</td>
-                    <td style="color:#93c5fd;">${r.bestLap > 0 ? formatRaceTime(r.bestLap) : '—'}</td>
-                    ${isGrandPrix ? `<td style="color:#fde047;">+${ptsEarned}</td><td><strong>${totalPts}</strong></td>` : ''}
-                  </tr>
-                `;
-                })
-                .join('')}
-            </tbody>
-          </table>
-
-          <div class="results-actions">
-            ${
-              canAdvance
-                ? isGrandPrix
-                  ? `<button class="btn btn-gold" id="btn-results-next">${isLastGpRace ? '🏆 Prize-giving!' : `➡ Next: ${escapeHtml(TRACK_DEFINITIONS[gpRaceIndex + 1].name)}`}</button>`
-                  : `<button class="btn btn-ice" id="${isRoomHost ? 'btn-results-room' : 'btn-results-tracks'}">🗺️ Pick Track</button><button class="btn btn-primary" id="btn-results-rematch">↻ Race Again</button>`
-                : `<div class="status-banner" style="margin:0;">Waiting for Host...</div>`
-            }
-            <button class="btn" id="btn-results-title">🏠 Home</button>
-          </div>
+          <ol class="standings">
+            ${racers
+              .map((r, i) => {
+                const time = r.finished && r.finishTime != null ? formatRaceTime(r.finishTime) : r.classified ? 'Still racing' : '';
+                return `
+              <li class="${r.id === localId ? 'is-me' : ''}" style="--i:${i};--kart:${r.color}">
+                <span class="st-pos" data-rank="${Math.min(i + 1, 4)}">${i + 1}</span>
+                <span class="st-face">${driverFace(r)}</span>
+                <span class="st-name">${escapeHtml(r.name)}</span>
+                <span class="st-time">${time}</span>
+                ${isGrandPrix ? `<span class="st-plus">+${GP_POINTS[i] || 1}</span><span class="st-total">${total(r) === cupLeader ? '👑' : ''}<b>${total(r)}</b></span>` : `<span class="st-lap">${r.bestLap > 0 ? `lap ${formatRaceTime(r.bestLap)}` : ''}</span>`}
+              </li>`;
+              })
+              .join('')}
+          </ol>
         </div>
       </div>
     `;
 
     rootEl.querySelector('#btn-results-next')?.addEventListener('click', () => handlers.onResultsNext());
+    rootEl.querySelector('#btn-results-nextmap')?.addEventListener('click', () => handlers.onNextMap());
     rootEl.querySelector('#btn-results-rematch')?.addEventListener('click', () => handlers.onRestartRace());
     rootEl.querySelector('#btn-results-tracks')?.addEventListener('click', () => handlers.onPickAnotherTrack?.());
     rootEl.querySelector('#btn-results-room')?.addEventListener('click', () => handlers.onBackToRoom?.());
@@ -2482,7 +2491,7 @@ export function createUIManager(rootEl, handlers) {
   /** The prize-giving: one big caption at a time, tap to jump to the end. */
   function renderCeremony(onSkip) {
     currentScreen = 'podium';
-    rootEl.innerHTML = '<div class="ceremony"><div class="ceremony-text" id="ceremony-text"></div><span class="show-skip">Tap to skip ▸▸</span></div>';
+    rootEl.innerHTML = '<div class="ceremony"><div class="ceremony-text" id="ceremony-text"></div><span class="show-skip">Tap to skip</span></div>';
     rootEl.firstElementChild.addEventListener('pointerdown', onSkip);
   }
 
@@ -2499,58 +2508,31 @@ export function createUIManager(rootEl, handlers) {
   function renderPodium(topStandings, localId, netRole = 'offline') {
     currentScreen = 'podium';
     const champion = topStandings[0];
+    const awards = topStandings.map((r, i) => ({ r, i })).filter(({ r }) => r.award);
+    const half = Math.ceil(awards.length / 2);
+    const card = ({ r, i }) => `
+      <div class="award ${r.id === localId ? 'mine' : ''}" style="--i:${i};--kart:${r.color}">
+        <span class="award-face">${driverFace(r)}<i>${r.award.icon}</i></span>
+        <span class="award-text"><small>${formatOrdinal(i + 1)} ${escapeHtml(r.name)}, ${r.cupPoints || 0} pts</small><b>${escapeHtml(r.award.title)}</b><span>${escapeHtml(r.award.text)}</span></span>
+      </div>`;
 
     rootEl.innerHTML = `
-      <div class="podium-overlay">
-        <div class="podium-top-card">
-          <div class="brand-badge">🏆 WEST LOTHIAN CUP CHAMPIONS</div>
-          <div class="podium-champ-row">
-            ${champion ? `<span class="podium-champ-avatar">${driverFace(champion)}</span>` : ''}
-            <h2 class="game-title" style="font-size:clamp(24px,calc(4.8 * var(--vw)),38px);margin:0;">
-              ${escapeHtml(champion?.name || 'Winner')} Wins the Cup!
-            </h2>
-          </div>
-          ${champion ? `<div class="podium-quote">“${escapeHtml(pickLine(champion, 'win'))}”</div>` : ''}
-          <p class="game-subtitle" style="color:#fef08a;font-weight:700;">
-            🥇 ${escapeHtml(topStandings[0]?.name || '')} (${topStandings[0]?.cupPoints || 0} pts)
-            &nbsp;•&nbsp;
-            🥈 ${escapeHtml(topStandings[1]?.name || '')} (${topStandings[1]?.cupPoints || 0} pts)
-            &nbsp;•&nbsp;
-            🥉 ${escapeHtml(topStandings[2]?.name || '')} (${topStandings[2]?.cupPoints || 0} pts)
-          </p>
+      <div class="menu page-podium enter">
+        <div class="podium-champ">
+          <b>${escapeHtml(champion?.name || 'Somebody')} wins the cup!</b>
+          ${champion ? `<span class="say-bubble">${escapeHtml(pickLine(champion, 'win'))}</span>` : ''}
         </div>
-
-        <div class="award-strip">
-          ${[...topStandings]
-            .map((r, i) => ({ r, i }))
-            .filter(({ r }) => r.award)
-            .sort((a, b) => (b.r.id === localId) - (a.r.id === localId))
-            .map(({ r, i }) => `
-              <div class="award ${r.id === localId ? 'mine' : ''}">
-                <span class="award-face">${driverFace(r)}<i>${r.award.icon}</i></span>
-                <span><small>${formatOrdinal(i + 1)} ${escapeHtml(r.name)}</small><b>${escapeHtml(r.award.title)}</b>${escapeHtml(r.award.text)}</span>
-              </div>`)
-            .join('')}
-        </div>
-
-        <div class="podium-bottom-bar">
-          <div style="font-size:13px;font-weight:700;color:#e0f2fe;">
-            ${
-              topStandings.slice(0, 3).some((r) => r.id === localId)
-                ? '🎉 Merry Christmas! You made the Grand Prix Podium!'
-                : '🎄 Great racing! Ready for a festive rematch?'
-            }
-          </div>
-          <div style="display:flex;gap:8px;">
-            ${
-              netRole === 'host'
-                ? '<button class="btn btn-gold" id="btn-podium-room">🎄 Back to Family Room</button>'
-                : netRole === 'guest'
-                ? '<div class="status-banner" style="margin:0;">Waiting for Host...</div>'
-                : '<button class="btn btn-gold" id="btn-podium-gp">🏆 New Grand Prix</button>'
-            }
-            <button class="btn" id="btn-podium-title">🏠 Title Screen</button>
-          </div>
+        <div class="award-col">${awards.slice(0, half).map(card).join('')}</div>
+        <div class="award-col is-right">${awards.slice(half).map(card).join('')}</div>
+        <div class="podium-actions">
+          ${
+            netRole === 'host'
+              ? '<button class="big-btn is-go is-plain" id="btn-podium-room"><strong>BACK TO THE ROOM</strong></button>'
+              : netRole === 'guest'
+              ? `<div class="status-banner">${escapeHtml(hostName || 'The host')} picks what is next...</div>`
+              : '<button class="big-btn is-cup is-plain" id="btn-podium-gp"><strong>ANOTHER CUP!</strong></button>'
+          }
+          <button class="pill-btn is-stack" id="btn-podium-title">${icon('home')}<span>Home</span></button>
         </div>
       </div>
     `;
@@ -2561,6 +2543,9 @@ export function createUIManager(rootEl, handlers) {
   }
 
   return {
+    showCover,
+    hideCover,
+    liftSplash,
     say,
     renderShow,
     showGrid,
