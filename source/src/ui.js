@@ -577,6 +577,7 @@ const ICONS = {
   play: '<path d="M8 5.2 18.6 12 8 18.8Z" fill="currentColor"/>',
   pause: '<path d="M8 5.5v13M16 5.5v13"/>',
   restart: '<path d="M5.2 13a7 7 0 1 0 2-6.2L4.6 9.4"/><path d="M4.4 4.6v5h5"/>',
+  camera: '<path d="M4 8h4l1.6-2.6h4.8L16 8h4v11H4z"/><circle cx="12" cy="13.2" r="3.2"/>',
   home: '<path d="M4 11.6 12 4.6l8 7"/><path d="M6.4 10.4V19h11.2v-8.6"/>',
   brush: '<path d="M13.5 5.2 18.8 10.5 9.8 19.5 4.5 19.5 4.5 14.2Z"/><path d="M11.2 7.5 16.5 12.8"/>',
   faces: '<circle cx="8" cy="8.5" r="3.2"/><circle cx="16" cy="8.5" r="3.2"/><path d="M2.8 18.5c.6-3 2.6-4.5 5.2-4.5s4.6 1.5 5.2 4.5M14.5 14.1c3.5-.6 6 1 6.7 4.4"/>',
@@ -2489,26 +2490,41 @@ export function createUIManager(rootEl, handlers) {
     rootEl.querySelector('#btn-results-title')?.addEventListener('click', () => handlers.onQuitToTitle());
   }
 
-  /** The prize-giving: one big caption at a time, tap to jump to the end. */
-  function renderCeremony(onSkip) {
+  /** The prize-giving: one caption or award at a time. Tap for the next, or jump to the end. */
+  function renderCeremony(onNext, onSkip) {
     currentScreen = 'podium';
-    rootEl.innerHTML = '<div class="ceremony"><div class="ceremony-text" id="ceremony-text"></div><span class="show-skip">Tap to skip</span></div>';
-    rootEl.firstElementChild.addEventListener('pointerdown', onSkip);
+    rootEl.innerHTML = '<div class="ceremony"><div class="ceremony-text" id="ceremony-text"></div><span class="ceremony-hint">Tap for next</span><button class="ceremony-skip" id="btn-ceremony-skip">Skip</button></div>';
+    rootEl.firstElementChild.addEventListener('pointerdown', (e) => !e.target.closest('button') && onNext());
+    rootEl.querySelector('#btn-ceremony-skip').addEventListener('click', onSkip);
+  }
+
+  function popCeremony(html, kind = '') {
+    const el = rootEl.querySelector('#ceremony-text');
+    if (!el) return;
+    el.innerHTML = html;
+    el.className = 'ceremony-text';
+    void el.offsetWidth;
+    el.className = `ceremony-text pop ${kind}`;
   }
 
   function ceremonySay(text, sub = '', big = false) {
-    const el = rootEl.querySelector('#ceremony-text');
-    if (!el) return;
-    el.innerHTML = `<b>${escapeHtml(text)}</b>${sub ? `<span>${escapeHtml(sub)}</span>` : ''}`;
-    el.className = 'ceremony-text';
-    void el.offsetWidth;
-    el.classList.add('pop');
-    el.classList.toggle('big', big);
+    popCeremony(`<b>${escapeHtml(text)}</b>${sub ? `<span>${escapeHtml(sub)}</span>` : ''}`, big ? 'big' : '');
   }
 
-  function renderPodium(topStandings, localId, netRole = 'offline', hostName = '') {
+  /** Somebody's award, across the bottom of the picture. */
+  function ceremonyCard(r, place, award, isMe, extra = '') {
+    popCeremony(`
+      <div class="prize ${isMe ? 'mine' : ''}" style="--kart:${r.color}">
+        <span class="award-face">${driverFace(r)}<i>${award.icon}</i></span>
+        <span class="prize-text"><small>${escapeHtml(r.name)}, ${escapeHtml(place)}${isMe ? '<em>YOU!</em>' : ''}</small><strong>${escapeHtml(award.title)}</strong><span>${escapeHtml(award.text)}</span>${extra ? `<q>${escapeHtml(extra)}</q>` : ''}</span>
+      </div>`, 'has-card');
+  }
+
+  function renderPodium(topStandings, localId, netRole = 'offline', hostName = '', { photo, cheese } = {}) {
     currentScreen = 'podium';
     const champion = topStandings[0];
+    const me = topStandings.findIndex((r) => r.id === localId);
+    const job = ['', '2nd! Biscuits are your thing.', '3rd! Sweet as sugar.'][me] ?? (me === topStandings.length - 1 ? 'You saved the tea. Keep the spoon.' : `You came ${formatOrdinal(me + 1)}, and got a prize.`);
     const awards = topStandings.map((r, i) => ({ r, i })).filter(({ r }) => r.award);
     const half = Math.ceil(awards.length / 2);
     const card = ({ r, i }) => `
@@ -2520,8 +2536,8 @@ export function createUIManager(rootEl, handlers) {
     rootEl.innerHTML = `
       <div class="menu page-podium enter">
         <div class="podium-champ">
-          <b>${escapeHtml(champion?.name || 'Somebody')} wins the cup!</b>
-          ${champion ? `<span class="say-bubble">${escapeHtml(pickLine(champion, 'win'))}</span>` : ''}
+          <b>${me === 0 ? 'You won the cup!' : `${escapeHtml(champion?.name || 'Somebody')} wins the cup!`}</b>
+          ${champion ? `<span class="say-bubble">${escapeHtml(me > 0 ? job : pickLine(champion, 'win'))}</span>` : ''}
         </div>
         <div class="award-col">${awards.slice(0, half).map(card).join('')}</div>
         <div class="award-col is-right">${awards.slice(half).map(card).join('')}</div>
@@ -2533,14 +2549,45 @@ export function createUIManager(rootEl, handlers) {
               ? `<div class="status-banner">${escapeHtml(hostName || 'The host')} picks what is next...</div>`
               : '<button class="big-btn is-cup is-plain" id="btn-podium-gp"><strong>ANOTHER CUP!</strong></button>'
           }
+          <button class="pill-btn is-stack" id="btn-podium-photo">${icon('camera')}<span>Photo</span></button>
           <button class="pill-btn is-stack" id="btn-podium-title">${icon('home')}<span>Home</span></button>
         </div>
+        <div class="photo-call"></div>
       </div>
     `;
 
     rootEl.querySelector('#btn-podium-gp')?.addEventListener('click', () => handlers.onStartGrandPrix());
     rootEl.querySelector('#btn-podium-room')?.addEventListener('click', () => handlers.onBackToRoom?.());
     rootEl.querySelector('#btn-podium-title')?.addEventListener('click', () => handlers.onQuitToTitle());
+
+    // Everybody in, cards out of the way, and hold still long enough for a screenshot
+    const page = rootEl.querySelector('.page-podium');
+    // On a phone the cards only have room for the title until you tap one
+    page.querySelectorAll('.award').forEach((el) => el.addEventListener('click', () => {
+      const open = el.classList.contains('open');
+      page.querySelectorAll('.award.open').forEach((o) => o.classList.remove('open'));
+      el.classList.toggle('open', !open);
+    }));
+    const call = page.querySelector('.photo-call');
+    let timers = [];
+    page.querySelector('#btn-podium-photo').addEventListener('click', () => {
+      page.classList.remove('enter');
+      page.classList.add('is-photo');
+      photo?.(true);
+      timers = ['3', '2', '1', 'SAY SPROUTS!'].map((text, i) => setTimeout(() => {
+        call.innerHTML = `<b>${text}</b>`;
+      }, 500 + i * 800));
+      timers.push(setTimeout(() => {
+        call.innerHTML = '<i></i><small>Take a screenshot! Tap to go back.</small>';
+        cheese?.();
+      }, 3900));
+    });
+    call.addEventListener('click', () => {
+      timers.forEach(clearTimeout);
+      call.innerHTML = '';
+      page.classList.remove('is-photo');
+      photo?.(false);
+    });
   }
 
   return {
@@ -2562,6 +2609,7 @@ export function createUIManager(rootEl, handlers) {
     renderPodium,
     renderCeremony,
     ceremonySay,
+    ceremonyCard,
     getCurrentScreen: () => currentScreen,
   };
 }

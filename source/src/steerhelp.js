@@ -114,6 +114,17 @@ function crossSplits(racer, track, steer, dt) {
   return 0;
 }
 
+/** Aim for the clear way between two beams, unless the player is busy steering somewhere else. */
+function findGap(racer, track, steer, dt) {
+  const beams = (track.beams ||= (track.hazards || []).filter((h) => h.type === 'laser'));
+  if (beams.length !== 2 || Math.abs(steer) > 0.6) return 0;
+  const dist = unitsAhead(track, beams[0].t, racer.t);
+  if (dist < 0 || dist > 60) return 0;
+  const eta = dist / Math.max(20, racer.speed);
+  const middle = (beams[0].forecast(eta).lat + beams[1].forecast(eta).lat) / 2;
+  return Math.abs(racer.lat - middle) < 1.2 ? 0 : headFor(racer, middle, dist, dt);
+}
+
 /** Lean away from the edge the kart is about to run over. */
 function guardEdge(racer, track, here, dt) {
   const aheadT = wrapT(racer.t + (racer.speed * Math.cos(racer.heading) * 0.34) / track.totalLength);
@@ -181,7 +192,7 @@ export function steerHelp(racer, track, here, steer, dt) {
     }
   }
 
-  const pull = crossGaps(racer, track, steer, dt) || crossSplits(racer, track, steer, dt) || guardEdge(racer, track, here, dt);
+  const pull = crossGaps(racer, track, steer, dt) || crossSplits(racer, track, steer, dt) || findGap(racer, track, steer, dt) || guardEdge(racer, track, here, dt);
   racer.smartSteerActive = pull > 0.05;
   if (pull > 0.5) racer.helpWanted = Math.min(1, racer.helpWanted + 0.6 * dt);
   return top;

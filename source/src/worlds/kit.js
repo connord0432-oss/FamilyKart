@@ -137,7 +137,7 @@ export class Kit {
 
 /** Build a small free-standing model (for things that move). */
 export function model(fn, opts) {
-  const k = new Kit();
+  const k = new Kit(Infinity); // one small thing: never worth cutting into cells
   fn(k);
   return k.build(opts);
 }

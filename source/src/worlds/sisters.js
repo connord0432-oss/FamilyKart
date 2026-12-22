@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Kit, mat, model, board, canvasTexture, fitText, skyDome, rgb } from './kit.js';
 import { makeRng, fbm2D } from './parts.js';
 import { shell, terrain } from './build.js';
+import { cartFront, gripAt, hairdo, handOnTheWall, hillClimb, sprouts, teaBreak } from './bingprops.js';
 
 /**
  * The Five Sisters: West Calder's shale bings turn out to be five enormous women who have been
@@ -172,12 +173,12 @@ function mineCart() {
     k.box(4.5, 0.4, 4.5, 0x9aa3b2, mat(0, 3.6, 0));
     [-1.4, 1.4].forEach((x) => [-1.3, 1.3].forEach((z) => k.cyl(0.75, 0.75, 0.4, 0x2b2f3a, mat(x, 0.75, z, Math.PI / 2, Math.PI / 2), { mid: true })));
     for (let i = 0; i < 7; i++) k.rock(0.95, i % 3 ? 0x3a2a26 : LAVA, mat(Math.cos(i * 2.4) * 1.1, 4.1 + (i % 3) * 0.35, Math.sin(i * 2.4) * 1.1, i), { glow: i % 3 === 0 });
-    k.ball(0.5, 0xfff6c0, mat(0, 2.6, 2.5), { glow: true });
+    cartFront(k);
   });
 }
 function miner(k, coat) {
   [-0.55, 0.55].forEach((x) => k.cyl(0.5, 0.45, 2.2, 0x2b2f3a, mat(x, 0, 0)));
-  k.cyl(1.25, 1.05, 2.8, coat, mat(0, 2, 0)).ball(1, 0xfbd3b6, mat(0, 5.7, 0), { ao: 0.1 }).dome(1.25, 0xffc91f, mat(0, 5.9, 0)).cyl(1.6, 1.6, 0.18, 0xffc91f, mat(0, 5.85, 0)).ball(0.32, 0xffffff, mat(0, 6.4, 1.15), { glow: true, seg: 8 });
+  k.cyl(1.25, 1.05, 2.8, coat, mat(0, 2, 0)).ball(1, 0xfbd3b6, mat(0, 5.7, 0), { ao: 0.1 }).dome(1.25, 0xffc91f, mat(0, 5.9, 0), k.far ? { seg: 8, rows: 3 } : {}).cyl(1.6, 1.6, 0.18, 0xffc91f, mat(0, 5.85, 0)).ball(0.32, 0xffffff, mat(0, 6.4, 1.15), { glow: true, seg: 8 });
   [-1, 1].forEach((s) => k.cyl(0.36, 0.36, 2.6, coat, mat(s * 1.3, 4.4, 0, 0, 0, -s * 2.6 + (s > 0 ? 0 : 0)), { mid: false }));
 }
 function cottage(k, i) {
@@ -296,7 +297,15 @@ function decorate(ctx) {
     const [p4, y4] = lookFrom(S[3], m.s1, 56, 74); face(p4, y4, 1.15, 0x2f9e6a); hat(c4.x, 102, c4.z, 0.95, 2);
     const [p5, y5] = lookFrom(S[4], m.approach, 54, 84); face(p5, y5, 1.25, 0x3b7fd9); hat(c5.x, 116, c5.z, 0.85, 1);
     const [p1, y1] = lookFrom(S[0], m.v2 + u(60), 74, 66); face(p1, y1, 1.35, 0xb06a1f, { tilt: -0.3 }); hat(c1.x, 88, c1.z, 1.05, 0.4);
-    const [p3, y3] = lookFrom(S[2], m.trestle + u(80), 92, 40); face(p3, y3, 0.95, 0x8a4fd0, { tilt: -0.2 });
+    // The third is down inside her own hair bend, watching you fly over. Curlers instead of a hat.
+    const p3 = point(m.hair + u(62), -54, -4), q3 = point(m.crown + u(20));
+    const y3 = Math.atan2(q3.x - p3.x, q3.z - p3.z);
+    face(p3, y3, 0.8, 0x8a4fd0, { tilt: -0.05 });
+    k.at(mat(p3.x, p3.y, p3.z, y3), () => {
+      k.rock(27, SHALE[1], mat(0, -10, -17, 0, 0, 0, 1.12, 1.02, 0.8), { detail: 1, tint: (x, y, z, b) => (y > 21 ? snow : b) });
+      [-1, 1].forEach((d) => k.rock(16, SHALE[0], mat(d * 17, -23, -7, d, 0, 0, 1.2, 1, 0.9), { detail: 1 }));
+      [-13, 0, 13].forEach((x, i) => k.at(mat(x, 17 - Math.abs(x) * 0.25, -11, 0, 0, -x * 0.03), () => k.cyl(5, 5, 7.5, 0xa384d8, mat(0, 0, 0, Math.PI / 2, 0, Math.PI / 2), { mid: true, seg: 12, ao: 0 }).cyl(3.7, 3.7, 11.5, [0xff6ab0, 0x3fd0e6, 0xffd34d][i], mat(0, 0, 0, Math.PI / 2, 0, Math.PI / 2), { mid: true, seg: 12, ao: 0 })));
+    });
   }
   // The second sister has her mouth open. That is where you are going.
   const mouthT = m.mouth - u(3);
@@ -464,8 +473,13 @@ function decorate(ctx) {
   {
     const FLAGS = [0xffc91f, 0x1fa7a0, 0xfff6f0, 0x9b4de0, 0x2f7fe0];
     const posts = [];
-    for (let i = 0; i <= 26; i++) posts.push(point(m.climb + (m.summit - m.climb) * (i / 26), 16.5, 0));
+    const [g0, g1] = gripAt(ctx);
+    for (let i = 0; i <= 26; i++) {
+      const t = m.climb + (m.summit - m.climb) * (i / 26);
+      posts.push(t > g0 && t < g1 ? null : point(t, 16.5, 0));
+    }
     posts.forEach((p, i) => {
+      if (!p) return;
       k.cyl(0.6, 0.5, 13, i % 2 ? 0xfff6f0 : 0xd3222a, mat(p.x, p.y - 2, p.z), { seg: 7 }).ball(1.1, 0xffe08a, mat(p.x, p.y + 11.4, p.z), { glow: true, seg: 8 });
       glow(new THREE.Vector3(p.x, p.y + 11.4, p.z), 0xffc060, 12);
       const n = posts[i + 1];
@@ -501,7 +515,8 @@ function decorate(ctx) {
     k.at(upright(t, s * 37, 0).setPosition(p.x, Math.min(p.y, ground(p.x, p.z, 0.4)), p.z).multiply(mat(0, 0, 0, -s * Math.PI / 2)), () => cottage(k, i));
     glow(point(t, s * 28, 5), 0xffb860, 16);
   }
-  const crowd = [new Kit(), new Kit()];
+  const crowd = [new Kit(Infinity), new Kit(Infinity)];
+  crowd.forEach((c) => { c.far = true; });
   for (let i = 0; i < 40; i++) {
     const s = i % 2 ? 1 : -1;
     const t = (0.978 + (i >> 1) * 0.0034) % 1;
@@ -554,6 +569,12 @@ function decorate(ctx) {
   roadSign(m.climb - u(8), 25, ['BING AHEAD', 'ENGAGE BRAVERY']);
   roadSign(m.summit + u(6), -25, ['MOUTH', '100 YARDS']);
   roadSign(m.trestle - u(24), 24, ['HASTE YE BACK'], '#7a2a72');
+
+  handOnTheWall(ctx);
+  hillClimb(ctx, { ground, miner });
+  hairdo(ctx);
+  sprouts(ctx, { roadSign });
+  teaBreak(ctx, { ground, miner, steam: ([p, y]) => { for (let i = 0; i < 3; i++) puffs.push({ q: add(new THREE.Mesh(puffGeo, puffMat)), p: { x: p.x - 20, z: p.z }, y, ph: i / 3 + 0.05 }); } });
 }
 
 export default { def, layout, decorate };

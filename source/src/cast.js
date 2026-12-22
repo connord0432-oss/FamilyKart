@@ -83,7 +83,7 @@ export const CAST = [
       pass: ['Beep beep, coo comin through!', 'Nice view o ma tail!'],
       boost: ['FULL HIGHLAND!', 'Hoof doon!'],
       fall: ['Coos cannae fly!', 'MoooOOOooo!'],
-      win: ['Legen-DAIRY!', 'Extra hay for the big lad... the coo, I mean.'],
+      win: ['Legen-DAIRY!', 'Extra hay for the coo. And a wee bit for me.'],
       lose: ["Couldnae see. Fringe in ma eyes.", 'The coo stopped for a snack.'],
     },
   },

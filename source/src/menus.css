@@ -334,7 +334,7 @@ button { touch-action: manipulation; }
 
 /* --- Prize-giving --- */
 .page-podium { pointer-events: none; }
-.page-podium button { pointer-events: auto; }
+.page-podium button, .page-podium .award { pointer-events: auto; }
 .podium-champ { position: absolute; top: max(10px, var(--safe-top)); left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; padding: 0 12px; }
 .podium-champ > b { font-size: 26px; font-weight: 900; line-height: 1.05; color: #ffc93c; text-shadow: 0 3px 0 #7f1024, 0 6px 16px rgba(0, 0, 0, 0.6); }
 .award-col { width: 100%; max-width: 460px; display: grid; gap: 6px; margin-bottom: 6px; }
@@ -350,6 +350,15 @@ button { touch-action: manipulation; }
 .award-text b { display: block; font-size: 14px; font-weight: 900; line-height: 1.1; color: #fff; }
 .podium-actions { display: flex; gap: 10px; width: 100%; max-width: 460px; }
 .podium-actions .big-btn { min-height: 50px; }
+.podium-actions .pill-btn { min-width: 56px; }
+.photo-call { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: flex-end; padding-bottom: max(14px, var(--safe-bottom)); text-align: center; }
+.is-photo > * { visibility: hidden; }
+.is-photo > .photo-call { display: flex; visibility: visible; pointer-events: auto; }
+.photo-call b { font-size: 46px; font-weight: 900; color: #ffc93c; text-shadow: 0 4px 0 #7f1024, 0 8px 20px rgba(0, 0, 0, 0.6); }
+.photo-call small { font-size: 14px; text-shadow: 0 2px 6px #000; animation: photo-hint 4s both; }
+.photo-call i { position: absolute; inset: 0; background: #fff; animation: photo-flash 0.7s ease-out both; }
+@keyframes photo-flash { to { opacity: 0; } }
+@keyframes photo-hint { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
 
 /* --- Speech bubbles and faces, here and in the race --- */
 .driver-face { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: radial-gradient(circle at 35% 25%, #ffffff66, var(--kart) 75%); border: 2px solid var(--cream); box-sizing: border-box; }
@@ -367,6 +376,18 @@ button { touch-action: manipulation; }
 @keyframes cover-drift { from { transform: scale(1.14); } to { transform: scale(1.02); } }
 
 /* ------------------------------------------------------------------ small upright phones --- */
+@media (max-width: 559px), (min-width: 560px) and (max-height: 540px) {
+  .award:not(.open) .award-text > span { display: none; }
+  .award-text > span { display: block; margin-top: 2px; }
+  .award-text small { white-space: nowrap; letter-spacing: -0.01em; }
+}
+@media (max-width: 559px) {
+  .award-col { grid-template-columns: 1fr 1fr; }
+  .award { padding: 4px 6px; min-height: 48px; }
+  .award-face { width: 32px; height: 32px; }
+  .award-text b { font-size: 13px; }
+  .award.open { grid-column: 1 / -1; }
+}
 @media (max-width: 420px) {
   .menu h2 { white-space: nowrap; }
   .swatches { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -394,7 +415,7 @@ button { touch-action: manipulation; }
 }
 
 /* --------------------------------------------------- a phone on its side, and computers --- */
-@media (min-width: 600px) {
+@media (min-width: 560px) {
   .page-home { display: grid; grid-template-columns: minmax(300px, 46%) 1fr; grid-template-rows: auto 1fr; column-gap: 14px; justify-items: center; align-items: center; background: linear-gradient(90deg, rgba(10, 20, 62, 0.8), rgba(10, 20, 62, 0) 62%); }
   .home-top { grid-area: 1 / 1; }
   .home-logo .logo { max-width: 340px; }
@@ -425,14 +446,13 @@ button { touch-action: manipulation; }
   .results-you { width: 38%; flex: none; }
   .results-you .results-actions { margin-top: auto; }
   .standings { flex: 1; }
-  .podium-champ, .podium-actions { left: calc(max(12px, var(--safe-left)) + min(29%, 290px) + 8px); right: calc(max(12px, var(--safe-right)) + min(29%, 290px) + 8px); padding: 0; }
-  .award-col { position: absolute; left: max(12px, var(--safe-left)); top: max(10px, var(--safe-top)); bottom: max(12px, var(--safe-bottom)); width: 29%; max-width: 290px; margin: 0; align-content: space-between; gap: 5px; }
+  .podium-champ, .podium-actions { left: calc(max(12px, var(--safe-left)) + min(27%, 290px) + 8px); right: calc(max(12px, var(--safe-right)) + min(27%, 290px) + 8px); padding: 0; }
+  .award-col { position: absolute; left: max(12px, var(--safe-left)); top: max(10px, var(--safe-top)); bottom: max(12px, var(--safe-bottom)); width: 27%; max-width: 290px; margin: 0; align-content: center; gap: 5px; }
   .award-col.is-right { left: auto; right: max(12px, var(--safe-right)); }
   .podium-actions { position: absolute; bottom: max(12px, var(--safe-bottom)); width: auto; max-width: none; justify-content: center; }
   .podium-actions .big-btn { max-width: 340px; }
-  .podium-actions .pill-btn { min-width: 58px; }
 }
-@media (min-width: 600px) and (max-height: 540px) {
+@media (min-width: 560px) and (max-height: 540px) {
   .menu h2 { font-size: 22px; }
   .sheet { padding: 17px 12px 10px; gap: 9px; border-radius: 22px; }
   .sheet-head { min-height: 46px; }
@@ -469,6 +489,10 @@ button { touch-action: manipulation; }
   .invite-qr svg { width: 88px; height: 88px; }
   .invite-qr small { display: none; }
   .room-code-value { font-size: 24px; letter-spacing: 0.04em; }
+  .award { min-height: 54px; }
+  .podium-actions { gap: 7px; }
+  .podium-actions .big-btn { min-width: 0; }
+  .podium-actions .big-btn strong { white-space: normal; }
   .podium-champ > b { font-size: 21px; }
   .podium-champ .say-bubble { font-size: 13px; }
   .podium-actions .big-btn { padding: 0 8px; }
@@ -486,7 +510,10 @@ button { touch-action: manipulation; }
   .invite-card .turn-line { display: none; } /* already sideways */
   .swatches { margin: 0 -9px; }
 }
-@media (min-width: 600px) and (max-height: 360px) {
+@media (min-width: 560px) and (max-height: 360px) {
+  .podium-actions .big-btn strong { font-size: 15px; }
+  .award-col { bottom: 48px; }
+  .award-text b { font-size: 13px; }
   .page-driver { padding-top: 6px; padding-bottom: 10px; }
   .page-driver .sheet { gap: 7px; }
   .driver-kart { max-width: 66px; }

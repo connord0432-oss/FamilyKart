@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { Kit, mat, model, board, canvasTexture, fitText, lightCone, rgb } from './kit.js';
+import { Kit, mat, board, canvasTexture, fitText, lightCone, rgb } from './kit.js';
 import { makeRng } from './parts.js';
+import { lateNight, toy } from './toynight.js';
 
 /**
  * Livi Toy Night: the karts are toys, and the shop has just closed on Christmas Eve.
@@ -70,10 +71,10 @@ function shelfWood() {
     }
   }));
 }
-function slideSwirl() {
+function slideSwirl(ground = '#e8312f', stripe = '#fff3d6') {
   return lambert(canvasTexture(256, 256, (c, w, h) => {
-    c.fillStyle = '#e8312f'; c.fillRect(0, 0, w, h);
-    c.fillStyle = '#fff3d6';
+    c.fillStyle = ground; c.fillRect(0, 0, w, h);
+    c.fillStyle = stripe;
     for (let k = -2; k < 4; k++) {
       c.beginPath(); c.moveTo(0, k * 128); c.lineTo(w, k * 128 + 90); c.lineTo(w, k * 128 + 150); c.lineTo(0, k * 128 + 60); c.fill();
     }
@@ -136,6 +137,7 @@ function layout({ m, total, u }) {
     });
   }
   const mid = (a, b, k = 0.5) => a + (b - a) * k;
+  const halfSlide = mid(m.slide, m.house); // the helter-skelter changes colour halfway down
   const loopWall = [m.loopIn + u(10), m.loopOut + u(40)];
   const cross = m.trainA + u(34);
   const train = (time, back) => {
@@ -164,7 +166,8 @@ function layout({ m, total, u }) {
       { from: m.belt, to: m.table, material: conveyor, tile: 14, scroll: 1.2 },
       { from: m.table, to: m.shelf - u(4), material: stuntTrack, tile: 13 },
       { from: m.shelf - u(4), to: m.shelfEnd, material: shelfWood, tile: 40 },
-      { from: m.shelfEnd, to: m.house, material: slideSwirl, tile: 22 },
+      { from: m.shelfEnd, to: halfSlide, material: () => slideSwirl(), tile: 22 },
+      { from: halfSlide, to: m.house, material: () => slideSwirl('#1f7ae0', '#ffd23f'), tile: 22 },
       { from: m.house, to: m.pianoTurn, material: carpet, tile: 16 },
       { from: m.pianoTurn, to: m.piano, material: wrappingPaper, tile: 18 },
       { from: m.piano, to: m.drumIn, material: pianoKeys, tile: KEY * 7 },
@@ -181,6 +184,7 @@ function layout({ m, total, u }) {
         return { kerb: 0xd94f05, verge: 0xe9c48f, wall: { h: inLoop ? 1.5 : 2.2, thick: inLoop ? 0.6 : 1.3, color: inLoop ? 0x1f7ae0 : c }, deck: inLoop ? { depth: 0.8, color: 0xff8b3d, under: 0xffa257 } : null };
       }
       if (t < m.shelfEnd) return { kerb: 0xfff6df, verge: 0xb87a40, wall: { h: 1.3, color: 0x8b5426 } };
+      if (t > halfSlide && t < m.house) return { kerb: 0xfff6df, wall: { h: 2.6, thick: 1, color: 0xe8312f, top: 0xfff6df }, deck: { depth: 1.8, color: 0xe8312f, under: 0xa31f1e } };
       if (t < m.house) return { kerb: 0xffc91f, wall: { h: 2.6, thick: 1, color: 0x1f7ae0, top: 0xffc91f }, deck: { depth: 1.8, color: 0x1f7ae0, under: 0x1558a8 } };
       if (t < m.pianoTurn) return { kerb: 0xffc91f, wall: { h: 0.9, color: 0xf7c6d5 }, deck: { depth: 3, color: 0x8a5a33 } };
       if (t < m.piano) return { kerb: 0xf8f4e3, wall: { h: 1.6, color: 0xe8312f }, deck: { depth: 3, color: 0xe8312f } };
@@ -205,7 +209,7 @@ function layout({ m, total, u }) {
     itemBoxRows: [
       { t: u(80), lats: [-7.5, -2.5, 2.5, 7.5] },
       { t: m.table + u(50), lats: [-6, -2, 2, 6] },
-      { t: m.shelfTurn + u(30), lats: [-7, { lat: 0, isDouble: true }, 7] },
+      { t: m.shelfTurn + u(30), lats: [-7.5, { lat: -2.5, isDouble: true }, 2.5, 7.5] },
       { t: m.pianoTurn + u(50), lats: [-6, -2, 2, 6] },
       { t: drums[2].t, lats: [{ lat: drums[2].lat, isDouble: true }, 8.5] },
       { t: m.trainB + u(30), lats: [-6, -2, 2, 6] },
@@ -228,7 +232,7 @@ function layout({ m, total, u }) {
 
 // --- Toys ---------------------------------------------------------------------
 function toyDrum(a, b) {
-  return model((k) => {
+  return toy((k) => {
     k.cyl(5, 5, 5.4, a, mat(0, -5.6, 0), { seg: 24 });
     k.cyl(5.3, 5.3, 0.8, b, mat(0, -5.8, 0), { seg: 24 }).cyl(5.3, 5.3, 0.8, b, mat(0, -0.8, 0), { seg: 24 });
     k.cyl(4.7, 4.7, 0.3, 0xfff6df, mat(0, -0.15, 0), { seg: 24, ao: 0 });
@@ -241,7 +245,7 @@ function toyDrum(a, b) {
 }
 function trainCar(i) {
   // Built to run sideways across the road, nose towards +x.
-  return model((k) => {
+  return toy((k) => {
     const c = [0xd3222a, 0x1f7ae0, 0x22a84a, 0xffc91f][i];
     k.box(7.4, 1, 4.6, 0x2b2f3a, mat(0, 1, 0));
     [-2.5, 0, 2.5].forEach((x) => [-2.2, 2.2].forEach((z) => k.cyl(1.05, 1.05, 0.5, 0xffc91f, mat(x, 1.05, z, 0, Math.PI / 2, 0), { mid: true, seg: 14 })));
@@ -258,7 +262,7 @@ function trainCar(i) {
   });
 }
 function windUpRobot(c) {
-  return model((k) => {
+  return toy((k) => {
     [-0.8, 0.8].forEach((x) => k.box(0.9, 1.6, 1.3, 0x5b6475, mat(x, 0, 0)));
     k.box(3.2, 2.8, 2.2, c, mat(0, 1.6, 0)).box(2.2, 1.3, 0.2, 0xfff6df, mat(0, 2.4, 1.1), { ao: 0 });
     [0xe8312f, 0xffc91f, 0x22a84a].forEach((q, i) => k.ball(0.24, q, mat(-0.6 + i * 0.6, 3, 1.25), { glow: true, seg: 8 }));
@@ -271,21 +275,22 @@ function windUpRobot(c) {
   });
 }
 function beachBall(r) {
-  return model((k) => k.geo(new THREE.SphereGeometry(r, 24, 14), 0xffffff, null, {
+  return toy((k) => k.geo(new THREE.SphereGeometry(r, 24, 14), 0xffffff, null, {
     ao: 0, tint: (x, y, z) => rgb(Math.abs(y) > r * 0.93 ? 0xffffff : [0xe8312f, 0xffffff, 0x1f7ae0, 0xffc91f, 0x22a84a, 0xffffff][Math.floor(((Math.atan2(z, x) + Math.PI) / (Math.PI * 2)) * 6) % 6]),
   }));
 }
 function teddy(k, fur, bow) {
+  const wee = { ao: 0, seg: 8, rows: 6 }; // a button nose needs no more, and there are dozens of bears
   k.ball(4.6, fur, mat(0, 4.6, 0, 0, 0, 0, 1, 1.08, 0.9)).ball(3, 0xf6dcb0, mat(0, 4.4, 2, 0, 0, 0, 1, 1.05, 0.75), { ao: 0 });
-  k.ball(3.7, fur, mat(0, 11.4, 0.2), { ao: 0.15 }).ball(1.7, 0xf6dcb0, mat(0, 10.5, 3.1), { ao: 0 }).ball(0.65, 0x2a1a14, mat(0, 11.2, 4.6), { ao: 0 });
+  k.ball(3.7, fur, mat(0, 11.4, 0.2), { ao: 0.15 }).ball(1.7, 0xf6dcb0, mat(0, 10.5, 3.1), { ao: 0 }).ball(0.65, 0x2a1a14, mat(0, 11.2, 4.6), wee);
   [-1, 1].forEach((s) => {
-    k.ball(1.5, fur, mat(s * 2.9, 14.4, 0), { ao: 0 }).ball(0.85, 0xf6dcb0, mat(s * 2.9, 14.4, 1), { ao: 0 });
-    k.ball(0.5, 0x1a1210, mat(s * 1.35, 12.2, 3.4), { ao: 0 }).ball(0.16, 0xffffff, mat(s * 1.35 + 0.15, 12.4, 3.85), { glow: true, seg: 6 });
+    k.ball(1.5, fur, mat(s * 2.9, 14.4, 0), { ao: 0 }).ball(0.85, 0xf6dcb0, mat(s * 2.9, 14.4, 1), wee);
+    k.ball(0.5, 0x1a1210, mat(s * 1.35, 12.2, 3.4), wee).ball(0.16, 0xffffff, mat(s * 1.35 + 0.15, 12.4, 3.85), { glow: true, seg: 6 });
     k.ball(1.7, fur, mat(s * 4.6, 6.8, 1.2, 0, 0, s * 0.7, 1, 1.9, 1)).ball(2, fur, mat(s * 3, 1.7, 3.6, 0, 0, 0, 1, 1, 1.5));
-    k.ball(1.2, 0xf6dcb0, mat(s * 3, 1.8, 6.1, 0, 0, 0, 1, 1, 0.4), { ao: 0 });
+    k.ball(1.2, 0xf6dcb0, mat(s * 3, 1.8, 6.1, 0, 0, 0, 1, 1, 0.4), wee);
     k.cone(1.1, 2.2, bow, mat(s * 1.9, 8.3, 3.4, 0, 0, s * Math.PI / 2), { mid: true, ao: 0 });
   });
-  k.ball(0.7, bow, mat(0, 8.3, 3.7), { ao: 0 });
+  k.ball(0.7, bow, mat(0, 8.3, 3.7), wee);
 }
 function nutcracker(k, coat) {
   [-1.1, 1.1].forEach((x) => k.cyl(0.9, 0.8, 4.6, 0xfff6df, mat(x, 0, 0)).cyl(1, 1, 1.8, 0x15151c, mat(x, 0, 0)));
@@ -424,6 +429,7 @@ function decorate(ctx) {
     for (let i = 0; i < 4; i++) { c.fillRect(sx + i * 34, sy - i * 5, 20, 8); c.fillRect(sx + 17 + i * 34, sy - 9 - i * 5, 7, 9); c.fillRect(sx + 2 + i * 34, sy + 7 - i * 5, 3, 9); c.fillRect(sx + 15 + i * 34, sy + 7 - i * 5, 3, 9); }
     c.fillRect(sx - 62, sy - 2, 44, 16); c.fillRect(sx - 52, sy - 16, 16, 16); c.fillRect(sx - 18, sy + 4, 24, 2);
   }, { px: 3.1 });
+  street.material.transparent = false; // drawn first, so the visitor at the glass always lands on top
   add(street, mat(-40, 112, Z - 3, Math.PI));
   k.at(mat(-40, 34, Z - 6, Math.PI), () => {
     k.box(346, 8, 14, 0xe8312f).box(346, 8, 10, 0xe8312f, mat(0, 152, 0));
@@ -534,15 +540,19 @@ function decorate(ctx) {
   samples.forEach((s) => { if (s.t > m.table && s.t < m.spring) tb.expandByPoint(s.pos); });
   const tc = tb.getCenter(new THREE.Vector3());
   const tw = tb.max.x - tb.min.x + 62, td = tb.max.z - tb.min.z + 62;
-  slab(k, samples, { x0: tc.x - tw / 2, x1: tc.x + tw / 2, z0: tc.z - td / 2, z1: tc.z + td / 2, y: 26, h: 4, color: 0xe9c48f, under: 0x7d4d30 });
+  slab(k, samples, { x0: tc.x - tw / 2, x1: tc.x + tw / 2, z0: tc.z - td / 2, z1: tc.z + td / 2, y: 26, h: 4, color: 0xe9c48f, under: 0x241c4a });
   // Fairy lights strung underneath, for the run back below
   for (let i = 0; i < 90; i++) {
     const x = tc.x + ((i % 15) / 14 - 0.5) * (tw - 16), z = tc.z + (Math.floor(i / 15) / 5 - 0.5) * (td - 20);
     if (samples.some((s) => Math.abs(s.pos.y - 24) < 14 && Math.hypot(s.pos.x - x, s.pos.z - z) < s.wallHW + 5)) continue;
-    const y = 24.6 - Math.abs(Math.sin(i * 0.9)) * 2;
+    const y = 20 - Math.abs(Math.sin(i * 0.9)) * 2;
     k.ball(0.9, BRICKS[i % 6], mat(x, y, z), { glow: true, seg: 7 });
-    if (i % 2) glow(new THREE.Vector3(x, y, z), BRICKS[i % 6], 12);
+    if (i % 2) glow(new THREE.Vector3(x, y, z), BRICKS[i % 6], 7);
   }
+  spec.tableBox = {
+    x0: tc.x - tw / 2, x1: tc.x + tw / 2, z0: tc.z - td / 2, z1: tc.z + td / 2,
+    cut: (x, z) => samples.some((s) => Math.abs(s.pos.y - 24) < 14 && Math.hypot(s.pos.x - x, s.pos.z - z) < s.wallHW + 9),
+  };
   [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => k.cyl(5, 6, 26, 0xc99a5e, mat(tc.x + a * (tw / 2 - 10), 0, tc.z + b * (td / 2 - 10))));
   const onTable = (t, lat) => { const p = point(t, lat); return mat(p.x, 30, p.z, rng() * 6); };
   [[0.137, -30], [0.15, -34], [0.29, 34], [0.3, 30], [0.31, 32], [0.17, 30]].forEach(([t, lat], i) => k.at(onTable(t, lat), () => {
@@ -566,7 +576,7 @@ function decorate(ctx) {
       for (let i = 0; i < 3; i++) k.ball(1.4, 0xffc91f, mat(s * 16.9, 3 + i * 4.6, 0), { ao: 0 });
     });
   });
-  const jack = model((q) => {
+  const jack = toy((q) => {
     for (let i = 0; i < 9; i++) q.ring(4.4, 0.6, i % 2 ? 0xe8312f : 0xfff6df, mat(0, i * 2.2, 0, 0, Math.PI / 2 + 0.1), { ao: 0, seg: 20 });
     q.ball(8, 0xffffff, mat(0, 26, 0)).cone(1.3, 7, 0xf97316, mat(0, 25.5, 10, 0, Math.PI / 2), { mid: true, ao: 0 });
     [-1, 1].forEach((s) => q.ball(1.2, 0x15151c, mat(s * 2.7, 28.4, 7), { ao: 0 }).ball(1.3, 0xf5a7b8, mat(s * 4.6, 24.5, 6.2), { ao: 0 }));
@@ -604,10 +614,10 @@ function decorate(ctx) {
   });
   for (let i = 0; i < 9; i++) {
     const t = m.slide + (m.house - m.slide) * (0.06 + i * 0.1);
-    const p = point(t, 12);
-    k.cyl(1.3, 1.3, Math.max(2, p.y - 2), 0xffc91f, mat(p.x, 0, p.z));
-    k.ball(1.5, BRICKS[i % 6], mat(p.x, p.y + 4, p.z), { glow: true, seg: 8 });
-    glow(new THREE.Vector3(p.x, p.y + 4, p.z), BRICKS[i % 6], 14);
+    const p = point(t, 17.6); // outside the gutter the ducks ride in
+    k.cyl(1.3, 1.3, p.y + 8, 0xffc91f, mat(p.x, 0, p.z));
+    k.ball(1.7, BRICKS[i % 6], mat(p.x, p.y + 9, p.z), { glow: true, seg: 8 });
+    glow(new THREE.Vector3(p.x, p.y + 9, p.z), BRICKS[i % 6], 14);
   }
 
   // Doll's house: in through the front door, out through the back
@@ -708,9 +718,9 @@ function decorate(ctx) {
   // The cat. Its tail has a mind of its own.
   const ct = point(m.trainB + u(48), 50);
   const face = Math.atan2(point(m.trainB + u(48), 0).x - ct.x, point(m.trainB + u(48), 0).z - ct.z);
-  const cat = add(model(catBody), mat(ct.x, 0, ct.z, face + 0.35, 0, 0, 0.94));
+  const cat = add(toy(catBody), mat(ct.x, 0, ct.z, face + 0.35, 0, 0, 0.94));
   onUpdate((_, time) => { cat.scale.y = 0.94 * (1 + Math.sin(time * 1.3) * 0.025); });
-  const tail = add(model((q) => {
+  const tail = add(toy((q) => {
     for (let i = 0; i < 10; i++) q.ball(2.7 - i * 0.07, i % 3 === 2 || i === 9 ? (i === 9 ? 0xffe7c4 : 0xb65f1c) : 0xe58a35, mat(Math.sin(i * 0.5) * 1.6, 0, i / 9, 0, 0, 0, 1, 1, 0.055), { ao: 0.15 });
   }));
   const root = new THREE.Vector3(25, 5, 14).multiplyScalar(0.94).applyAxisAngle(new THREE.Vector3(0, 1, 0), face + 0.35).add(new THREE.Vector3(ct.x, 0, ct.z));
@@ -722,6 +732,8 @@ function decorate(ctx) {
   });
   const zzz = add(board(16, 16, (c, w, h) => { c.fillStyle = '#ffffff'; c.strokeStyle = '#3b2450'; c.lineWidth = 12; [[0.25, 0.75, 70], [0.5, 0.48, 100], [0.76, 0.2, 130]].forEach(([x, y, s]) => { c.font = `900 ${s}px system-ui`; c.textAlign = 'center'; c.strokeText('Z', x * w, y * h + 30); c.fillText('Z', x * w, y * h + 30); }); }, { px: 24 }));
   onUpdate((_, time) => { zzz.position.set(ct.x, 40 + Math.sin(time * 1.3) * 2, ct.z); zzz.lookAt(track.focus || root); });
+
+  lateNight(ctx);
 
   // Lamplight pools over the start and the shelf
   [[0.012, 0], [m.shelfTurn, 0]].forEach(([t]) => { const p = point(t); const cone = add(lightCone(10, 46, 120, 0xffd9a0, 0.09)); cone.position.set(p.x, p.y + 118, p.z); });

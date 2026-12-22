@@ -2,19 +2,33 @@
  * Keeps count of the daft things everyone does over a cup, then makes sure all eight racers
  * go home with something. Only runs where the race is refereed (offline, or on the host).
  */
+const times = (n) => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`);
+const some = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const secs = (n) => some(Math.round(n), 'second');
+
 const AWARDS = [
-  { key: 'hitsTaken', min: 2, icon: '🎯', title: 'Human Target', text: (n) => `Hit ${n} times. It wasn't personal. Mostly.` },
-  { key: 'hitsLanded', min: 2, icon: '😈', title: 'Top of the Naughty List', text: (n) => `Hit other people ${n} times and enjoyed it.` },
-  { key: 'falls', min: 1, icon: '🪂', title: 'Gravity Tester', text: (n) => `Fell off ${n === 1 ? 'once' : `${n} times`}. Gravity still works.` },
-  { key: 'sprouts', min: 1, icon: '🥬', title: 'Least Fun in a Lift', text: (n) => `${n} sprout${n === 1 ? '' : 's'} eaten. Windows open, please.` },
-  { key: 'lead', min: 12, icon: '👑', title: 'Absolute Show-Off', text: (n) => `${Math.round(n)} seconds out in front, waving.` },
-  { key: 'sideways', min: 8, icon: '🌀', title: 'Never Knowingly Straight', text: (n) => `${Math.round(n)} seconds spent sideways.` },
-  { key: 'offRoad', min: 3, icon: '🌲', title: 'Took the Scenic Route', text: (n) => `${Math.round(n)} seconds admiring the verge.` },
-  { key: 'last', min: 10, icon: '🐌', title: 'Fashionably Late', text: (n) => `${Math.round(n)} seconds guarding last place.` },
-  { key: 'bumps', min: 3, icon: '🤼', title: 'Close Talker', text: (n) => `${n} bumps. Just being friendly.` },
-  { key: 'items', min: 1, icon: '🎁', title: 'Most Generous', text: (n) => `Gave away ${n} items, at speed.` },
+  { key: 'hitsTaken', min: 2, icon: '🎯', title: 'Human Target', text: (n) => `Hit ${times(n)}. It wasn't personal. Mostly.` },
+  { key: 'hitsLanded', min: 2, icon: '😈', title: 'Top of the Naughty List', text: (n) => `Hit other people ${times(n)} and enjoyed it.` },
+  { key: 'falls', min: 1, icon: '🪂', title: 'Gravity Tester', text: (n) => `Fell off ${times(n)}. Gravity still works.` },
+  { key: 'sprouts', min: 1, icon: '🥬', title: 'Least Fun in a Lift', text: (n) => `${some(n, 'sprout')} eaten. Windows open, please.` },
+  { key: 'lead', min: 12, icon: '👑', title: 'Absolute Show-Off', text: (n) => `${secs(n)} out in front, waving.` },
+  { key: 'sideways', min: 8, icon: '🌀', title: 'Never Knowingly Straight', text: (n) => `${secs(n)} spent sideways.` },
+  { key: 'offRoad', min: 3, icon: '🌲', title: 'Took the Scenic Route', text: (n) => `${secs(n)} admiring the verge.` },
+  { key: 'last', min: 10, icon: '🐌', title: 'Fashionably Late', text: (n) => `${secs(n)} guarding last place.` },
+  { key: 'bumps', min: 3, icon: '🤼', title: 'Close Talker', text: (n) => `${some(n, 'bump')}. Just being friendly.` },
+  { key: 'items', min: 1, icon: '🎁', title: 'Most Generous', text: (n) => `Gave away ${some(n, 'item')}, at speed.` },
 ];
-const CONSOLATION = { icon: '🍪', title: 'Very Good Sport', text: 'Turned up, raced nicely, gets a biscuit.' };
+/** For anyone who kept out of trouble. Nobody gets the same one. */
+const CONSOLATIONS = [
+  { icon: '🍪', title: 'Very Good Sport', text: 'Turned up, raced nicely, gets a biscuit.' },
+  { icon: '🕵️', title: 'Suspiciously Well Behaved', text: 'Nothing to report. We are looking into it.' },
+  { icon: '🧤', title: 'Safest Pair of Mittens', text: 'Hands at ten to two the whole way.' },
+  { icon: '🚌', title: 'Most Like a Bus', text: 'Steady. On time. Three came at once.' },
+  { icon: '🎶', title: 'Best Humming', text: 'We could all hear it. Lovely stuff.' },
+  { icon: '🧦', title: 'Finest Driving Socks', text: 'Judges could not see them, but just knew.' },
+  { icon: '🥔', title: 'Best Roast Potato Energy', text: 'Golden, reliable, and gone too soon.' },
+  { icon: '🅿️', title: 'Lovely Bit of Parking', text: 'Right between the lines at the end there.' },
+];
 
 export function createAwards() {
   let tally = {};
@@ -63,7 +77,8 @@ export function createAwards() {
         const n = best === undefined ? 0 : of(best)[a.key];
         if (n >= a.min) out[best] = { icon: a.icon, title: a.title, text: a.text(n) };
       }
-      for (const id of ids) out[id] ||= { ...CONSOLATION };
+      let spare = Math.floor(Math.random() * CONSOLATIONS.length);
+      for (const id of ids) out[id] ||= { ...CONSOLATIONS[spare++ % CONSOLATIONS.length] };
       return out;
     },
   };

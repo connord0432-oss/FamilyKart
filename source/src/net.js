@@ -700,6 +700,7 @@ export function createNetManager(callbacks = {}) {
    */
   function search() {
     if (!lost || role !== 'guest' || asleep) return;
+    redialIfDeaf();
     const waited = now() - lost.at;
     const old = lost.why === 'handover' ? null : lost.before;
     const line = players.filter((p) => p.id !== old?.id && (!p.away || p.id === myId));
@@ -731,6 +732,7 @@ export function createNetManager(callbacks = {}) {
   function lookForOthers() {
     if (!lonely || now() - lastLook < (now() - lonely < 20000 ? 1500 : 5000)) return;
     lastLook = now();
+    redialIfDeaf();
     const others = players.filter((p) => p.id !== myId && (p.away || !seats.has(p.id)));
     if (!others.length || (guestsAwake() && now() - lonely > 60000)) {
       if (guestsAwake()) lonely = 0;
@@ -981,6 +983,28 @@ export function createNetManager(callbacks = {}) {
     } else if (role === 'guest' && !joining) say(hostLink, { type: 'nap' });
   }
 
+  let redialAt = 0;
+  /** Drop our lines to the matchmaker and call it again. */
+  function redial() {
+    redialAt = now();
+    for (const s of [mine, door]) {
+      if (!s || s.peer.destroyed) continue;
+      if (!s.peer.disconnected) s.peer.disconnect();
+      s.nextTry = 0;
+      tendStation(s);
+    }
+  }
+
+  /**
+   * Going from Wi-Fi to mobile signal can leave every line looking open with nothing getting
+   * through, the matchmaker's included. If nobody at all has been heard, start with a fresh one.
+   */
+  function redialIfDeaf() {
+    if (now() - redialAt < 10000 || players.length < 2) return;
+    for (const l of links) if (l.open && now() - l.heard < 5000) return;
+    redial();
+  }
+
   function wakeUp(slept) {
     asleep = false;
     if (role === 'offline') return;
@@ -990,12 +1014,7 @@ export function createNetManager(callbacks = {}) {
     links.forEach((l) => (l.heard = Math.max(l.heard, now() - 200)));
     if (slept > 4000) {
       // The old connection may look open and be dead
-      for (const s of [mine, door]) {
-        if (!s || s.peer.destroyed) continue;
-        if (!s.peer.disconnected) s.peer.disconnect();
-        s.nextTry = 0;
-        tendStation(s);
-      }
+      redial();
     }
     if (joining) {
       joining.nextTry = 0;
@@ -1031,6 +1050,7 @@ export function createNetManager(callbacks = {}) {
     if (document.hidden) goToSleep();
     else if (asleep) wakeUp(now() - hiddenAt);
   });
+  window.addEventListener('online', () => role !== 'offline' && !asleep && redialIfDeaf());
   window.addEventListener('pagehide', goToSleep);
   window.addEventListener('pageshow', () => asleep && !document.hidden && wakeUp(now() - hiddenAt));
 

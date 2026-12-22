@@ -30,7 +30,7 @@ const LEVELS = {
   playItemPickup: 1.11, playShieldBlock: 1.8, playBlueShellLaunch: 2.04, playBlueShellWarning: 2.2, playBlueShellImpact: 1.72,
   playRouletteTick: 1.82, playItemAward: 0.94, playSnowballThrow: 1.69, playBaubleDrop: 1.84, playStarActivate: 1.14, playVoice: 1,
   playKartNoise: 1, playSleigh: 1.44, playBlizzard: 1.63, playHit: 2.2, playParp: 2.23, playShowIntro: 1.65, playFirework: 1.79,
-  playDrumroll: 0.84, playGag: 0.73, playGotcha: 2.12, playWallBump: 2.43, playCountdown: 0.81, playLap: 1.16, playFinish: 1.26,
+  playDrumroll: 0.84, playCrowd: 1.3, playPlop: 1.4, playGag: 0.73, playGotcha: 2.12, playWallBump: 2.43, playCountdown: 0.81, playLap: 1.16, playFinish: 1.26,
   playUiClick: 1.86, playUiSelect: 1.09, playUiBack: 1.38, playUiToggle: 1.3, playUiStart: 1, playOvertake: 1.1, playOvertaken: 1.93,
   playLanternNote: 0.98, playPianoKey: 1.16,
 };
@@ -1511,6 +1511,29 @@ export function createAudioEngine() {
     playWarmNoise(1.1, 4200, 0.3, 'highpass', len, { q: 0.5, usePink: false, attack: 0.003 });
   }
 
+  /** The audience at the prize-giving: 'cheer', 'aww' or 'ooh'. */
+  function playCrowd(what = 'cheer') {
+    if (!awake()) return;
+    if (what === 'cheer') {
+      playWarmNoise(1.7, 1500, 0.3, 'bandpass', 0, { freqEndMult: 0.7, q: 0.5, attack: 0.18 });
+      for (let i = 0; i < 9; i++) {
+        const f = 330 + ((i * 131) % 420);
+        playSoftTone(f, f * (1.35 + (i % 3) * 0.2), 0.35 + (i % 4) * 0.12, 'sawtooth', 0.035, i * 0.07, { attack: 0.06, lowpass: 1700, q: 2 });
+      }
+      for (let i = 0; i < 16; i++) playWarmNoise(0.03, 1500 + ((i * 613) % 1400), 0.22, 'bandpass', 0.2 + i * 0.08 + Math.random() * 0.05, { q: 1.5, attack: 0.002 });
+      return;
+    }
+    const sad = what === 'aww';
+    [262, 311, 349, 392, 466, 523].forEach((f, i) => playSoftTone(f * (sad ? 1.12 : 0.85), f * (sad ? 0.74 : 1.3), sad ? 1.3 : 0.6, 'sawtooth', 0.05, i * 0.03, { attack: 0.12, lowpass: sad ? 820 : 640, q: 2.5 }));
+  }
+
+  /** Something going into a very large cup of tea. */
+  function playPlop() {
+    playSoftTone(720, 190, 0.12, 'sine', 0.3, 0, { attack: 0.003 });
+    playSoftTone(240, 760, 0.16, 'sine', 0.24, 0.12, { attack: 0.01 });
+    playWarmNoise(0.35, 900, 0.25, 'bandpass', 0.02, { freqEndMult: 2, q: 0.8 });
+  }
+
   /** Stops the race music dead, plays you over the line, then the menu tune picks up. */
   function playFinish(isWinner = false) {
     if (!awake()) return;
@@ -1727,7 +1750,7 @@ export function createAudioEngine() {
     playHop, playLand, playDriftTier, playBoost, playCocoaBoost, playMushroomBounce, playAbyssFall, playLakituRescue, playBoostRing,
     playRocketStart, playTrick, playCoin, playSlipstream, playItemPickup, playShieldBlock, playBlueShellLaunch, playBlueShellWarning,
     playBlueShellImpact, playRouletteTick, playItemAward, playSnowballThrow, playBaubleDrop, playStarActivate, playVoice, playKartNoise,
-    playSleigh, playBlizzard, playHit, playParp, playShowIntro, playFirework, playDrumroll, playGag, playGotcha, playWallBump,
+    playSleigh, playBlizzard, playHit, playParp, playShowIntro, playFirework, playDrumroll, playCrowd, playPlop, playGag, playGotcha, playWallBump,
     playCountdown, playLap, playFinish, playUiClick, playUiSelect, playUiBack, playUiToggle, playUiStart, playOvertake, playOvertaken,
     playLanternNote, playPianoKey,
   };

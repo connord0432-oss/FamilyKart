@@ -1108,6 +1108,7 @@ body {
 .light .item-name-tag, .light .speed-cluster { display: none; }
 .light .hud-timer { display: none; }
 .light .is-solo .hud-timer { display: flex; }
+.light .item-screen-fx.fx-cocoa-burst::before { box-shadow: none; }
 /* These repaint the whole screen on every frame, so phones get the same look by fading a still one */
 .light .item-screen-fx.star-prism-active { animation: none; box-shadow: none; }
 .light .item-screen-fx.star-prism-active::after {
@@ -1192,13 +1193,35 @@ body {
 @keyframes slam-text { from { transform: scale(3.4) rotate(-9deg); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .slam { display: none; } }
 
-/* Prize-giving */
-.ceremony { position: absolute; inset: 0; pointer-events: auto; touch-action: none; }
-.ceremony-text { font-family: var(--display); position: absolute; left: 0; right: 0; bottom: calc(9 * var(--vh)); display: flex; flex-direction: column; align-items: center; text-align: center; padding: 0 16px; }
-.ceremony-text b { font-size: clamp(28px, calc(6 * var(--vw)), 58px); line-height: 1.05; font-weight: 900; color: #fff; text-shadow: 0 4px 0 #7f1d1d, 0 10px 24px rgba(0, 0, 0, 0.8); }
-.ceremony-text.big b { font-size: clamp(44px, calc(11 * var(--vw)), 104px); color: #fde047; }
-.ceremony-text span { font-size: clamp(15px, calc(2.6 * var(--vw)), 22px); font-weight: 900; color: #fef9c3; text-shadow: 0 2px 8px #000; }
+/* Prize-giving: the words keep to the bottom of the picture, and podium.js frames the show above them */
+.ceremony { position: absolute; inset: 0; pointer-events: auto; touch-action: none; font-family: var(--display); }
+.ceremony::before { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 34%; background: linear-gradient(transparent, rgba(8, 10, 44, 0.78)); }
+.ceremony-text { position: absolute; left: 0; right: 0; bottom: max(calc(3.4 * var(--vh)), var(--safe-bottom)); min-height: 62px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 max(76px, calc(var(--safe-left) + 14px)); }
+.ceremony-text > b { font-size: clamp(25px, calc(4.8 * var(--vw)), 50px); line-height: 1.05; font-weight: 900; color: #fff; text-shadow: 0 3px 0 #7f1d1d, 0 6px 16px rgba(0, 0, 0, 0.7); }
+.ceremony-text.big > b { font-size: clamp(38px, calc(8.6 * var(--vw)), 92px); color: #fde047; }
+.ceremony-text > span { font-size: clamp(15px, calc(2.5 * var(--vw)), 22px); font-weight: 800; line-height: 1.2; color: #fef9c3; text-shadow: 0 2px 6px #000; }
 .ceremony-text.pop { animation: slam-text 0.45s cubic-bezier(0.2, 1.5, 0.4, 1) both; }
+.ceremony-text.pop.has-card { animation: prize-in 0.4s cubic-bezier(0.2, 1.4, 0.4, 1) both; }
+@keyframes prize-in { from { transform: translateY(130%) rotate(-3deg); } }
+.prize { display: flex; align-items: center; gap: 13px; max-width: 520px; padding: 8px 18px 9px 11px; text-align: left; border: 3px solid #fff6e0; border-radius: 22px; background: linear-gradient(#2c50ae, #14225f); box-shadow: 0 5px 0 #0c1740; }
+.prize.mine { border-color: #ffc93c; background: linear-gradient(#c5730f, #7a3a04); box-shadow: 0 5px 0 #4a2203; }
+.prize .award-face { width: 58px; height: 58px; }
+.prize .award-face i { right: -9px; bottom: -7px; font-size: 28px; }
+.prize-text { min-width: 0; font-size: 15px; font-weight: 700; line-height: 1.18; color: #e6eeff; }
+.prize-text small { display: block; font-size: 13px; font-weight: 800; color: #ffd566; }
+.prize-text small em { margin-left: 7px; padding: 1px 7px; border-radius: 9px; background: #ffc93c; color: #3a1a02; font-style: normal; font-weight: 900; }
+.prize-text strong { display: block; font-size: 22px; font-weight: 900; line-height: 1.05; color: #fff; }
+.prize-text q { display: block; font-size: 14px; font-weight: 800; color: #ffd566; quotes: none; }
+.ceremony-hint, .ceremony-skip { position: absolute; bottom: max(calc(3 * var(--vh)), var(--safe-bottom)); color: #fff6e0; font: 800 13px var(--display); }
+.ceremony-hint { left: max(12px, var(--safe-left)); width: 50px; line-height: 1.1; opacity: 0.75; }
+.ceremony-skip { right: max(6px, var(--safe-right)); min-width: 56px; min-height: 48px; padding: 0 8px; background: none; border: 0; font-size: 15px; }
+@media (orientation: portrait) {
+  .ceremony-text { bottom: calc(max(calc(3 * var(--vh)), var(--safe-bottom)) + 46px); padding: 0 12px; }
+  .ceremony-text > b { font-size: clamp(25px, calc(7.6 * var(--vw)), 50px); }
+  .ceremony-text.big > b { font-size: clamp(38px, calc(12 * var(--vw)), 92px); }
+  .ceremony-hint { width: auto; bottom: calc(max(calc(3 * var(--vh)), var(--safe-bottom)) + 15px); }
+  .ceremony-skip { bottom: max(calc(3 * var(--vh)), var(--safe-bottom)); }
+}
 /* Connection messages, over any screen and out of the way of the controls */
 #net-note {
   position: absolute;

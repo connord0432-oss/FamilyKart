@@ -48,12 +48,12 @@ const KART_AT = 0.74;
 const SHOW_FLY = 0.56;
 const SHOW_SHOTS = {
   toyshop: [
-    { from: 'table', move: 45, up: 16, side: -16, look: 'loop', ahead: 40, lookUp: 26, fov: 70 },
+    { from: 'home', move: -20, up: 14, side: -16, look: 'trainB', ahead: 40, lookUp: 12 },
     { from: 'piano', move: 60, up: 16, side: 12, look: 'drums', ahead: 40, lookUp: 6 },
   ],
   sisters: [
-    { from: 's2', move: 60, up: 26, side: 20, look: 'summit', ahead: 0, lookUp: 0 },
-    { from: 'climb2', move: 60, up: 22, side: 14, look: 'mouth', ahead: 0, lookUp: 6 },
+    { from: 's3', move: 40, up: 14, side: 0, look: 'approach', ahead: 60, lookUp: 30 },
+    { from: 'summit', move: 26, up: 17, side: 10, look: 'mouth', ahead: 0, lookUp: 16 },
   ],
   dechmont: [
     { from: 'field', move: 50, up: 14, side: 14, look: 'ship', ahead: 30, lookUp: 0, fov: 70 },
@@ -593,20 +593,38 @@ export function createChaseCamera(camera) {
     applyFov(52, Math.min(1, safeDt * 4.5));
   }
 
-  let podiumPush = 0;
-  let podiumX = 0;
-  /** Sways around the podium; leans in on `focusX` while somebody is being announced. */
-  function updatePodiumOrbit(time, dt = 0.016, focusX = null) {
-    const k = Math.min(1, dt * 2.2);
-    podiumPush += ((focusX === null ? 0 : 1) - podiumPush) * k;
-    podiumX += ((focusX ?? 0) - podiumX) * k;
-    const angle = Math.sin(time * 0.45) * (0.55 - podiumPush * 0.3);
-    const dist = 14.5 * Math.min(1.75, Math.max(1, 1.15 / camera.aspect)) * (1 - podiumPush * 0.16); // step back on tall phones
-    camera.position.set(podiumX * 0.6 + Math.sin(angle) * dist, 6.2 + Math.sin(time * 0.8) * 0.4, Math.cos(angle) * dist);
+  const podiumAt = { x: 0, y: 0, z: 0, half: 0, up: 0, sway: 0, lift: 0 };
+  /**
+   * Glides between the shots of the prize-giving (see podium.js). However tall or wide the phone,
+   * `half` metres either side of the middle stay in the picture; `lift` holds the action up clear
+   * of the words along the bottom, and `columns` leaves room for the cards.
+   */
+  function updatePodiumOrbit(time, dt, shot, cut = false) {
+    applyFov(48, 1);
+    const wide = camera.aspect > 1;
+    const k = cut ? 1 : 1 - Math.exp(-2.6 * dt);
+    for (const name in podiumAt) {
+      let want = shot[name];
+      if (shot.columns && wide && name === 'half') want /= 0.4;
+      if (shot.columns && !wide) want = name === 'half' ? 9 : name === 'lift' ? 0.32 : want; // the cards are underneath instead
+      podiumAt[name] += (want - podiumAt[name]) * k;
+    }
+    const { x, y, z, half, up, sway, lift } = podiumAt;
+    const tall = Math.tan((camera.fov * Math.PI) / 360);
+    const dist = Math.max(9.5, half / (tall * Math.min(1.8, camera.aspect)));
+    const angle = Math.sin(time * 0.45) * sway;
+    const flat = Math.cos(up) * dist;
+    camera.position.set(x + Math.sin(angle) * flat, y + Math.sin(up) * dist, z + Math.cos(angle) * flat);
     upright();
-    camera.lookAt(podiumX * 0.75, 3.2 + podiumPush * (focusX === 0 ? 1.7 : 0.4), 0);
-    applyFov(52, 1);
+    _camLook.set(x, y - lift * tall * dist, z);
+    if (podiumShake > 0.002) {
+      podiumShake *= Math.exp(-5 * dt);
+      _camLook.y += Math.sin(time * 61) * podiumShake;
+      _camLook.x += Math.sin(time * 47) * podiumShake * 0.6;
+    }
+    camera.lookAt(_camLook);
   }
+  let podiumShake = 0;
 
   return {
     reset,
@@ -618,5 +636,6 @@ export function createChaseCamera(camera) {
     updateRaceFollow,
     updateFinishOrbit,
     updatePodiumOrbit,
+    shakePodium: (amount) => (podiumShake = amount),
   };
 }

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Kit, mat, model, board, canvasTexture, fitText, lightCone, skyDome, rgb } from './kit.js';
 import { makeRng, fbm2D, buildAuroraRibbons } from './parts.js';
 import { shell, terrain } from './build.js';
+import { clearings, giftShop, learner, scanner, scannerSigns, trousers, visitorsTree } from './lawprops.js';
 
 /**
  * The Dechmont Incident: Livingston's most famous UFO sighting was on Dechmont Law in 1979.
@@ -91,11 +92,6 @@ function layout({ m, u }) {
     at: (time) => ({ lat: Math.sin(time * 0.8 + ph) * amp, y: 0 }),
     animate: (mesh, time) => { mesh.children[0].rotation.y = time * 2; mesh.children[0].position.y = 13 + Math.sin(time * 2.2 + ph) * 0.8; },
   });
-  const laser = (t, side, ph) => [0, 1, 2].map((i) => ({
-    type: 'laser', t, radius: 1.5, model: laserPost(i, side),
-    at: (time) => ({ lat: side * (5.6 + i * 3.6), y: 0, active: (time * 0.42 + ph) % 1 < 0.45 }),
-    animate: (mesh, time, st) => { mesh.children[1].visible = st.active || (time * 0.42 + ph) % 1 > 0.92; },
-  }));
   return {
     shoulder: 5,
     widths: [
@@ -156,7 +152,7 @@ function layout({ m, u }) {
     hazards: [
       sheepHop(m.pines1 + u(44), 0), sheepHop(m.pines2 + u(110), 2), sheepHop(m.lawTurn + u(130), 3.4),
       scout(m.circle + u(100), 0, 9), scout(m.circle + u(190), 2.4, 9), scout(m.lawTurn + u(210), 1),
-      ...laser(m.shipTurn + u(66), -1, 0), ...laser(m.shipTurn + u(66), 1, 0.5),
+      ...scanner(m.shipTurn + u(66)),
     ],
   };
 }
@@ -204,12 +200,6 @@ function scoutShip(beam) {
   }
   return g;
 }
-const laserPost = (i, side) => () => {
-  const g = new THREE.Group();
-  g.add(model((k) => { if (i === 2) k.box(1.4, 4.4, 1.6, 0x2a3350, mat(side * 2.9, 0, 0)).ball(0.6, 0xff3355, mat(side * 2.9, 4.8, 0), { glow: true }); else k.box(0.1, 0.05, 0.1, 0x2a3350); }));
-  g.add(model((k) => [0.8, 2, 3.2].forEach((y) => k.box(4, 0.24, 0.24, 0xff3355, mat(0, y, 0), { glow: true, mid: true }))));
-  return g;
-};
 /** What they have collected from West Lothian so far. */
 const EXHIBITS = [
   (k) => { k.box(3.4, 8, 3.4, 0xd3222a); [0, Math.PI / 2, Math.PI, -Math.PI / 2].forEach((r) => k.at(mat(0, 0, 0, r), () => k.box(2.3, 5, 0.1, 0xcfeaff, mat(0, 1.4, 1.71), { glow: true }).box(2.8, 0.8, 0.1, 0xffffff, mat(0, 6.8, 1.72), { glow: true }))); k.dome(2.3, 0xd3222a, mat(0, 8, 0, 0, 0, 0, 1, 0.4, 1)); },
@@ -233,7 +223,7 @@ function pine(k, tone, lights) {
     k.cone(4.4 - q * 0.95, 3.6, 0xdbe7ff, mat(0, 6.5 + q * 4.2, 0, q + 0.4), { seg: 7, ao: 0.2 });
   }
   if (!lights) return;
-  for (let i = 0; i < 22; i++) { const y = 3.6 + i * 0.68, r = 6 - i * 0.24; k.ball(0.42, [0xff3355, 0xffd34d, GREEN, 0xff6ad5, CYAN][i % 5], mat(Math.cos(i * 1.3) * r, y, Math.sin(i * 1.3) * r), { glow: true, seg: 6, rows: 4 }); }
+  for (let i = 0; i < 22; i++) { const y = 3.6 + i * 0.68, r = 6 - i * 0.24; k.rock(0.46, [0xff3355, 0xffd34d, GREEN, 0xff6ad5, CYAN][i % 5], mat(Math.cos(i * 1.3) * r, y, Math.sin(i * 1.3) * r), { glow: true }); }
   k.rock(1.3, 0xfff08a, mat(0, 20.6, 0), { glow: true });
 }
 
@@ -283,6 +273,7 @@ function decorate(ctx) {
   // The wood
   const near = samples.filter((s, i) => i % 6 === 0 && (s.t < m.beam + u(60) || s.t > m.coil + u(60)));
   const clear = (x, z, d) => near.every((s) => Math.hypot(s.pos.x - x, s.pos.z - z) > s.wallHW + d);
+  const plots = clearings(ctx);
   let made = 0;
   for (let i = 0; i < 2600 && made < 620; i++) {
     const s = samples[Math.floor(rng() * samples.length)];
@@ -292,6 +283,7 @@ function decorate(ctx) {
     if (!clear(x, z, s.t < 0.03 || s.t > 0.96 ? 16 : 8)) continue;
     const inField = s.t > m.field && s.t < m.beam;
     if (inField && Math.abs(d) < 60) continue;
+    if (plots.some(([q, r]) => Math.hypot(q.x - x, q.z - z) < r)) continue;
     const sc = 0.85 + rng() * 1.1;
     k.at(mat(x, h(x, z), z, rng() * 6, 0, 0, sc), () => pine(k, i % 3, made % 6 === 0 && Math.abs(d) < 60));
     if (made % 6 === 0 && Math.abs(d) < 60) glow(new THREE.Vector3(x, h(x, z) + 10 * sc, z), [0xff6ad5, GREEN, 0xffd34d][made % 3], 34);
@@ -318,7 +310,7 @@ function decorate(ctx) {
     k.box(4.4, 1.9, 5.6, 0x26365e, mat(0, 3.2, -0.4)).box(4.5, 0.3, 5.6, 0xffffff, mat(0, 5.1, -0.4)).box(3.6, 0.8, 1, 0x3b7bff, mat(0, 5.4, 0), { glow: true });
     [[-2.4, -3.2], [2.4, -3.2], [-2.4, 3.2], [2.4, 3.2]].forEach(([x, z]) => k.cyl(1, 1, 0.7, 0x15151c, mat(x, 1, z, 0, 0, Math.PI / 2), { mid: true }));
   }));
-  const crowd = [new Kit(), new Kit()];
+  const crowd = [new Kit(Infinity), new Kit(Infinity)];
   for (let i = 0; i < 44; i++) {
     const s = i % 2 ? 1 : -1, t = (0.972 + (i >> 1) * 0.0032) % 1;
     crowd[i % 4 < 2 ? 0 : 1].at(on(t, s * (19.5 + (i % 3) * 1.8), -0.2).multiply(mat(0, 0, 0, -s * Math.PI / 2, 0, 0, 1.05)), (c) => (i % 5 === 4 ? sheep(c, true) : alien(c, i)));
@@ -443,14 +435,13 @@ function decorate(ctx) {
     k.at(on(t, 0, 6), () => k.ring(18, 0.42, i % 2 ? GREEN : 0xffd34d, null, { glow: true, seg: 6, tubeSeg: 5 }));
   }
 
-  // Top of the Law: trig point, a tree they decorated themselves, and a parked saucer
-  const ty = land.height(lawC.x, lawC.z);
-  k.at(mat(lawC.x, ty - 1, lawC.z), () => {
-    k.cyl(17, 13, 5, 0x8ea4cf, null, { seg: 9 });
-    k.at(mat(0, 4, 0, 0, 0, 0, 2.6), () => { k.cyl(1.3, 1.1, 5, 0x5a3a28); for (let q = 0; q < 5; q++) k.cone(8.4 - q * 1.5, 6.6, 0x1f8a4a, mat(0, 3 + q * 4, 0, q), { seg: 10 }); for (let i = 0; i < 44; i++) { const y = 4 + i * 0.44, r = 7.6 - i * 0.165; k.ball(0.55, [0xff3355, 0xffd34d, CYAN, 0xff6ad5][i % 4], mat(Math.cos(i * 1.9) * r, y, Math.sin(i * 1.9) * r), { glow: true, seg: 7 }); } });
-    k.at(mat(0, 75, 0, 0, 0, 0, 1.6), () => saucer(k, 6));
-  });
-  glow(new THREE.Vector3(lawC.x, ty + 40, lawC.z), 0xffd34d, 170);
+  // Everyone who came for Christmas
+  const cast = { h, sheep, alien, saucer };
+  scannerSigns(ctx, m.shipTurn + u(66));
+  trousers(ctx, cast);
+  giftShop(ctx, cast);
+  visitorsTree(ctx, cast);
+  learner(ctx, cast);
   // Patrol lights overhead
   const wing = [0, 1, 2].map((i) => ({ q: add(scoutShip(false), mat(0, 0, 0, 0, 0, 0, 2.4)), i }));
   onUpdate((_, time) => wing.forEach(({ q, i }) => { const a = time * 0.16 * (stage >= 3 ? 2.4 : 1) + i * 2.1; q.position.set(Math.cos(a) * 230, 96 + i * 26 + Math.sin(time + i) * 6, Math.sin(a * 1.3) * 330); q.rotation.set(Math.sin(a) * 0.3, time, Math.cos(a) * 0.3); }));

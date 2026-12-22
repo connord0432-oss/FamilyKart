@@ -6,7 +6,6 @@ import {
   LAYOUT_VERSION,
   buildTrack,
   buildTrackEnvironment,
-  buildPodiumScene,
   sampleTrack,
   wrapT,
 } from './tracks.js';
@@ -19,6 +18,8 @@ import { createBanter } from './banter.js';
 import { createAwards } from './awards.js';
 import { createCoach } from './coach.js';
 import { createParty } from './party.js';
+import { buildPodiumScene } from './podium.js';
+import { createCeremony } from './ceremony.js';
 import { GAG_WORDS, warmGags } from './gags.js';
 import { CAST, castOf, lookOf, pickLine } from './cast.js';
 import {
@@ -374,7 +375,7 @@ const online = createOnline({
   redraw() {
     if (app.screen === 'lobby') refreshLobbyUI();
     else if (app.screen === 'results') renderResults();
-    else if (app.screen === 'podium' && !app.ceremony) ui.renderPodium(app.podiumStandings, app.localRacerId, net.getRole(), net.getHostName());
+    else if (app.screen === 'podium' && !app.ceremony) renderPodium();
   },
 });
 const showNetNote = createNetNote(() => net.reload());
@@ -1421,49 +1422,28 @@ function renderResults() {
   ui.renderResults({ ...app.resultsView, canAdvance: !net.isGuest(), isRoomHost: net.isHost(), hostName: net.getHostName() });
 }
 
-/** The prize-giving, in seconds: who is announced and when they land on their block. */
-const CEREMONY = [
-  { at: 0.3, say: 'The West Lothian Cup' },
-  { at: 2.0, say: 'In third place...', roll: 0.9 },
-  { at: 3.0, land: 3 },
-  { at: 5.2, say: 'In second place...', roll: 0.9 },
-  { at: 6.2, land: 2 },
-  { at: 8.4, say: 'And your champion is...', roll: 1.9 },
-  { at: 10.4, land: 1 },
-];
-const CEREMONY_END = 13.4;
+/** Tea's up. The awards stay on screen for as long as anybody wants to read them out. */
+function endCeremony() {
+  app.ceremony = null;
+  app.activePodium.served();
+  renderPodium();
+}
 
-function stepCeremony(dt) {
-  const c = app.ceremony;
-  if (!c) return;
-  const skipped = c.t >= CEREMONY_END;
-  c.t += dt;
-  while (c.step < CEREMONY.length && c.t >= CEREMONY[c.step].at) {
-    const s = CEREMONY[c.step++];
-    if (skipped && s.land !== 1) {
-      if (s.land) app.activePodium.land(s.land, true);
-      continue;
-    }
-    if (s.say) ui.ceremonySay(s.say);
-    if (s.roll) audio.playDrumroll(s.roll);
-    if (s.land) {
-      const r = c.standings[s.land - 1];
-      app.activePodium.land(s.land, skipped);
-      if (!r) continue;
-      ui.ceremonySay(s.land === 1 ? `${r.name.toUpperCase()}!!!` : `${r.name}!`, `${r.cupPoints} points`, s.land === 1);
-      audio.playVoice(castOf(r).voice, 'win');
-      const spot = app.activePodium.spot(s.land);
-      party.confetti(spot, s.land === 1 ? 150 : 50, 3);
-      if (s.land === 1) {
-        audio.playFinish(true);
-        party.fireworks(new THREE.Vector3(0, 0, -16), 9, { spread: 18, height: 19, power: 15, gap: 0.45 });
-      }
-    }
-  }
-  if (c.t >= CEREMONY_END) {
-    app.ceremony = null;
-    ui.renderPodium(c.standings, app.localRacerId, net.getRole(), net.getHostName());
-  }
+function renderPodium() {
+  app.activePodium?.look('end');
+  ui.renderPodium(app.podiumStandings, app.localRacerId, net.getRole(), net.getHostName(), {
+    photo(on) {
+      app.activePodium?.look(on ? 'photo' : 'end');
+      if (!on) return;
+      app.activePodium?.cheer(2.4);
+      audio.playUiSelect();
+    },
+    cheese() {
+      audio.playCrowd('cheer');
+      app.activePodium?.cheer(2.4);
+      party.confetti(new THREE.Vector3(0, 8, 4), 120, 9);
+    },
+  });
 }
 
 function showPodiumCelebration(overrideStandings = null) {
@@ -1514,10 +1494,22 @@ function showPodiumCelebration(overrideStandings = null) {
   applyTrackEnvironment(TRACK_DEFINITIONS[2]);
 
   app.podiumStandings = standings;
-  app.ceremony = { t: 0, step: 0, standings };
-  ui.renderCeremony(() => {
-    if (app.ceremony && app.ceremony.t > 0.6) app.ceremony.t = CEREMONY_END;
+  app.ceremony = createCeremony({
+    standings,
+    localId: app.localRacerId,
+    podium,
+    party,
+    audio,
+    ui,
+    vibrate: (pattern) => input.vibrate?.(pattern),
+    shake: chaseCam.shakePodium,
   });
+  // Everything the show will need goes to the graphics chip now, while there is nothing to see
+  chaseCam.updatePodiumOrbit(elapsed, 1, podium.shot, true);
+  const tidy = drawEverythingOnce(renderer, scene, camera);
+  keepNewShaders();
+  tidy();
+  ui.renderCeremony(() => app.ceremony?.next(), () => app.ceremony?.skip());
 }
 
 // ---------------------------------------------------------------------------
@@ -1807,9 +1799,14 @@ function tick(now) {
   if (app.screen === 'podium') {
     input.setRaceInputActive?.(false);
     if (app.activePodium) {
-      stepCeremony(dt);
-      app.activePodium.update(dt, elapsed);
-      chaseCam.updatePodiumOrbit(elapsed, dt, app.ceremony ? app.activePodium.focus : null);
+      if (app.ceremony) {
+        app.ceremony.update(dt);
+        if (app.ceremony.done) endCeremony();
+      }
+      const podium = app.activePodium;
+      podium.update(dt, elapsed);
+      chaseCam.updatePodiumOrbit(elapsed, dt, podium.shot, podium.cut);
+      podium.cut = false;
     }
     renderer.render(scene, camera);
     return;
