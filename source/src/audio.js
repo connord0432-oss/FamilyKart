@@ -260,6 +260,8 @@ export function createAudioEngine() {
   }
 
   function unlock() {
+    // Without this an iPhone with its ring switch off plays the whole game in silence
+    if (navigator.audioSession) navigator.audioSession.type = 'playback';
     if (!ensureInit() || !ctx) return;
     // iOS Safari unlock: play a silent 1-sample buffer inside user gesture if not yet running
     if (ctx.state !== 'running') {
