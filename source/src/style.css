@@ -2480,6 +2480,7 @@ body {
 }
 .light .hud-layer * { filter: none !important; }
 .light .touch-controls * { transition: none; }
+.touch-controls.done { visibility: hidden; }
 /* The big item button shows the same thing, right under the thumb */
 .light .item-box-frame { display: none; }
 .light .prompt-desktop { display: none; }

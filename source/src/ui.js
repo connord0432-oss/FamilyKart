@@ -1568,6 +1568,7 @@ export function createUIManager(rootEl, handlers) {
       pauseMusicBtn: rootEl.querySelector('#btn-pause-music'),
       pauseMuteBtn: rootEl.querySelector('#btn-pause-mute'),
       pauseTurnBtn: rootEl.querySelector('#btn-pause-turn'),
+      touch: rootEl.querySelector('#touch-controls'),
       touchItemBtn: rootEl.querySelector('#touch-item'),
       touchItemIcon: rootEl.querySelector('#touch-item-icon'),
       touchItemCharges: rootEl.querySelector('#touch-item-charges'),
@@ -1886,6 +1887,7 @@ export function createUIManager(rootEl, handlers) {
       setText(hudEls.pauseTurnBtn, `Screen: ${viewport.prefersUpright() ? 'UPRIGHT' : 'SIDEWAYS'}`);
     }
     if (hudEls.touchGasBtn) hudEls.touchGasBtn.classList.toggle('hidden', Boolean(state.autoAccel));
+    hudEls.touch?.classList.toggle('done', Boolean(player.finished));
     if (hudEls.touchDriftBtn) {
       setData(hudEls.touchDriftBtn, 'tier', player.drifting ? String(player.driftTier || 0) : '');
     }
