@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "build:single": "node scripts/single-file.mjs",
-    "build:pages": "vite build --outDir docs --emptyOutDir"
+    "build:pages": "node scripts/pages.mjs"
   },
   "dependencies": {
     "peerjs": "^1.5.4",
