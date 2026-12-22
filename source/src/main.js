@@ -374,7 +374,7 @@ const online = createOnline({
   redraw() {
     if (app.screen === 'lobby') refreshLobbyUI();
     else if (app.screen === 'results') renderResults();
-    else if (app.screen === 'podium' && !app.ceremony) ui.renderPodium(app.podiumStandings, app.localRacerId, net.getRole());
+    else if (app.screen === 'podium' && !app.ceremony) ui.renderPodium(app.podiumStandings, app.localRacerId, net.getRole(), net.getHostName());
   },
 });
 const showNetNote = createNetNote(() => net.reload());
@@ -695,6 +695,7 @@ const ui = createUIManager(uiRoot, {
       roster,
       gpRaceIndex: 0,
       gpPoints: app.gpPoints,
+      gpStats: app.gpStats,
     });
     launchRaceWithRoster(trackId, roster, net.getLocalPlayerId());
   },
@@ -748,6 +749,7 @@ const ui = createUIManager(uiRoot, {
         roster,
         gpRaceIndex: app.gpRaceIndex,
         gpPoints: app.gpPoints,
+        gpStats: app.gpStats,
       });
     }
     launchRaceWithRoster(tid, roster, app.localRacerId);
@@ -780,6 +782,7 @@ const ui = createUIManager(uiRoot, {
             roster,
             gpRaceIndex: app.gpRaceIndex,
             gpPoints: app.gpPoints,
+            gpStats: app.gpStats,
           });
         }
         launchRaceWithRoster(nextTrack, roster, app.localRacerId);
@@ -935,7 +938,7 @@ function clearSceneEntities() {
   app.ceremony = null;
   if (app.activePodium) {
     scene.remove(app.activePodium.group);
-    disposeTree(app.activePodium.group, false);
+    disposeTree(app.activePodium.group);
     app.activePodium = null;
   }
   if (app.ghostMesh) {
@@ -1347,7 +1350,7 @@ function showResultsScreen(overrideSorted = null) {
     if (localRacer.finished && localRacer.finishTime > 0 && (!prevRec.bestTime || localRacer.finishTime < prevRec.bestTime)) {
       nextRec.bestTime = localRacer.finishTime;
       nextRec.bestTimeDriver = localRacer.name;
-      newRecord = true;
+      newRecord = Boolean(prevRec.bestTime); // a first go has nothing to beat
       if (app.mode === 'timetrial' && app.ghostSamples.length > 5) {
         const assistTag = assistsUsed ? 'assisted' : 'manual';
         try {
@@ -1358,7 +1361,7 @@ function showResultsScreen(overrideSorted = null) {
     if (localRacer.bestLap > 0 && (!prevRec.bestLap || localRacer.bestLap < prevRec.bestLap)) {
       nextRec.bestLap = localRacer.bestLap;
       nextRec.bestLapDriver = localRacer.name;
-      newBestLap = true;
+      newBestLap = Boolean(prevRec.bestLap);
     }
     if (newRecord || newBestLap) {
       app.records[modeRecKey] = nextRec;
@@ -1459,7 +1462,7 @@ function stepCeremony(dt) {
   }
   if (c.t >= CEREMONY_END) {
     app.ceremony = null;
-    ui.renderPodium(c.standings, app.localRacerId, net.getRole());
+    ui.renderPodium(c.standings, app.localRacerId, net.getRole(), net.getHostName());
   }
 }
 
@@ -2031,13 +2034,15 @@ function tick(now) {
         kv.root.position.copy(r.worldPos);
         kv.root.quaternion.copy(r.worldQuat);
         kv.updateVisual(r, dt, elapsed);
+        // A rival right on top of the camera would hide your own kart
+        kv.root.visible = r === localRacer || app.screen !== 'race' || kv.root.position.distanceToSquared(camera.position) > 16;
         kv.setFar(kv.root.position.distanceToSquared(camera.position) > 45 * 45);
         if (kv.nameplate) {
           const dist = kv.root.position.distanceTo(camera.position);
           // Prevent giant billboards up close and hide cleanly far away
           const scaleFactor = THREE.MathUtils.clamp(dist / 16, 0.42, 1.05);
           kv.nameplate.scale.set(3.1 * scaleFactor, 0.82 * scaleFactor, 1);
-          kv.nameplate.visible = dist > 3.2 && dist < 85;
+          kv.nameplate.visible = dist > 5 && dist < 85;
         }
       }
     }
@@ -2212,6 +2217,10 @@ window.addEventListener('keydown', (e) => {
     app.menuStep = 'home';
     audio.playUiBack?.();
     refreshTitleUI();
+  } else if (app.menuStep === 'driver' && app.returnToLobbyAfterDriver) {
+    app.returnToLobbyAfterDriver = false;
+    audio.playUiBack?.();
+    openLobbyScreen();
   } else if (app.menuStep === 'driver') {
     app.menuStep = 'home';
     audio.playUiBack?.();

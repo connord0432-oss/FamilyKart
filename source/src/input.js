@@ -50,7 +50,7 @@ export function createInputManager() {
 
   let autoAccel = isTouchDevice;
   let smartSteer = isTouchDevice; // most people on a phone are new to this
-  let speedClass = '150cc';
+  let speedClass = '100cc'; // a gentle first go; whatever is picked after that is remembered
 
   const SMART_KEY = isTouchDevice ? 'wlc_smart_steer_touch' : 'wlc_smart_steer';
 
@@ -304,34 +304,40 @@ export function createInputManager() {
     };
 
     let padY = 0;
+    const take = (e) => {
+      thumb = e.pointerId;
+      pad.style.transform = '';
+      home = viewport.box(pad);
+      reach = home.w * 0.34;
+      const p = viewport.point(e);
+      const onPad = Math.abs(p.x - home.x) < home.w / 2 && Math.abs(p.y - home.y) < home.h / 2;
+      middle = onPad ? home.x : p.x;
+      padY = onPad ? home.y : p.y;
+      pad.classList.add('held');
+      show(steerTo(p.x));
+      placePad(padY);
+      vibrate(8);
+      try {
+        zone.setPointerCapture(e.pointerId);
+      } catch (_) {}
+    };
     zone.addEventListener(
       'pointerdown',
       (e) => {
         e.preventDefault();
-        if (thumb !== null) return;
-        thumb = e.pointerId;
-        pad.style.transform = '';
-        home = viewport.box(pad);
-        reach = home.w * 0.34;
-        const p = viewport.point(e);
-        const onPad = Math.abs(p.x - home.x) < home.w / 2 && Math.abs(p.y - home.y) < home.h / 2;
-        middle = onPad ? home.x : p.x;
-        padY = onPad ? home.y : p.y;
-        pad.classList.add('held');
-        show(steerTo(p.x));
-        placePad(padY);
-        vibrate(8);
-        try {
-          zone.setPointerCapture(e.pointerId);
-        } catch (_) {}
+        if (thumb === null) take(e);
       },
       { passive: false }
     );
     zone.addEventListener(
       'pointermove',
       (e) => {
-        if (e.pointerId !== thumb) return;
         e.preventDefault();
+        if (e.pointerId !== thumb) {
+          // A palm is resting here doing nothing, and this is the thumb that means to steer
+          if (e.buttons && Math.abs(touchSteerAnalog) < 0.15) take(e);
+          return;
+        }
         show(steerTo(viewport.point(e).x));
         placePad(padY);
       },
@@ -524,6 +530,9 @@ export function createInputManager() {
   }
 
   function setRaceInputActive(active) {
+    if (Boolean(active) !== raceActiveForKeys) {
+      for (const key in queuedEdges) queuedEdges[key] = false; // a key pressed in a menu is not for the race
+    }
     raceActiveForKeys = Boolean(active);
   }
 

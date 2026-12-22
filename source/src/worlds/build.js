@@ -48,6 +48,8 @@ function ribbon(samples, i0, i1, left, right, lift, tile, total, skip) {
  * Tube, hall or cave wrapped around the road and seen from the inside.
  * `shape(t)` gives { w, h, floor } half-width, height and how far the walls reach below the road.
  */
+const LENS_ROOM = 4;
+
 export function shell(kit, samples, t0, t1, shape, color, { seg = 14, step = 3, glow = false, full = false, base = null } = {}) {
   const i0 = Math.floor(t0 * SAMPLE_COUNT);
   const i1 = Math.ceil(t1 * SAMPLE_COUNT);
@@ -574,7 +576,12 @@ export function buildWorld(world) {
       sampleTrack(track, h.t, hs);
       const hop = h.knockedTimer > 0 ? Math.sin(Math.min(1, h.knockedTimer / 1.5) * Math.PI) * 4 : 0;
       placeOnTrack(h.mesh, hs, st.lat, (st.y || 0) + hop);
-      h.mesh.visible = st.hidden !== true;
+      // Once the player is past it, nothing may roll by the lens and fill the whole screen
+      let ahead = h.t - (track.focusT ?? h.t);
+      ahead -= Math.round(ahead);
+      const room = LENS_ROOM + (h.radius || 0);
+      const near = track.focus && ahead * track.totalLength < 1 && h.mesh.position.distanceToSquared(track.focus) < room * room;
+      h.mesh.visible = st.hidden !== true && !near;
       h.worldPos.copy(h.mesh.position);
       h.animate?.(h.mesh, simTime, st, h);
     });

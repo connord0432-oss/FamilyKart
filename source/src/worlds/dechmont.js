@@ -388,6 +388,21 @@ function decorate(ctx) {
     for (let r = 1; r < 5; r++) hullTop.ring(R * r * 0.13, 1.2, r % 2 ? GREEN : CYAN, mat(0, -34 + r * 0.2, 0, 0, Math.PI / 2), { glow: true, seg: 48 });
   });
   const outer = add(hullTop.build());
+  // Cut doors in the hull where the road goes through, or its skin slices across the bridge
+  const doors = samples.filter((s) => s.t > spec.hull[0] - u(90) && s.t < spec.hull[1] + u(60)).map((s) => s.pos);
+  outer.updateMatrixWorld(true);
+  const tri = new THREE.Triangle(), closest = new THREE.Vector3();
+  outer.traverse((q) => {
+    if (!q.isMesh) return;
+    const pos = q.geometry.attributes.position, idx = q.geometry.index, keep = [];
+    const n = idx ? idx.count : pos.count;
+    for (let i = 0; i < n; i += 3) {
+      const at = [0, 1, 2].map((j) => (idx ? idx.getX(i + j) : i + j));
+      ['a', 'b', 'c'].forEach((c, j) => tri[c].fromBufferAttribute(pos, at[j]).applyMatrix4(q.matrixWorld));
+      if (!doors.some((d) => tri.closestPointToPoint(d, closest).distanceToSquared(d) < 20 * 20)) keep.push(...at);
+    }
+    q.geometry.setIndex(keep);
+  });
   // The hull only draws from outside, so the bridge flies straight in through it.
   const panel = [0x4e5f8c, 0x5d70a0, 0x445380].map(rgb), strip = rgb(0x8ff5cf), win = rgb(0x10305c);
   shell(k, samples, ...spec.hull, (t) => {

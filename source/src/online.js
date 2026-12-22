@@ -277,6 +277,9 @@ export function createOnline(game) {
     app.speedClass = payload.speedClass || '150cc';
     app.gpRaceIndex = payload.gpRaceIndex || 0;
     if (payload.gpPoints) app.gpPoints = payload.gpPoints;
+    // If the room is handed to this phone mid-cup, it has to carry on from the same score sheet
+    app.gpStats = payload.gpStats || {};
+    if (!app.gpRaceIndex) app.awardedCupRaces.clear();
     game.launch(payload.trackId, payload.roster, net().getLocalPlayerId());
   }
 

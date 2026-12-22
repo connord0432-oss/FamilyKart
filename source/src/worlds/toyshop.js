@@ -686,8 +686,8 @@ function decorate(ctx) {
     for (let i = 0; i <= pitL; i += 2) k.box(i % 10 ? 1.4 : 3, 0.06, 0.24, 0x3a2410, mat(i % 10 ? 11.6 : 10.8, 0, pitL / 2 - i), { ao: 0 });
     for (let i = 0; i < 360; i++) k.ball(2.1, BRICKS[i % 6], mat((rng() - 0.5) * 43, -7.6 + rng() * 1.8, (rng() - 0.5) * pitL), { seg: 8, rows: 6, ao: 0.2 });
   });
-  add(board(26, 9, (c, w, h) => { c.fillStyle = '#ffc91f'; c.fillRect(0, 0, w, h); c.fillStyle = '#15151c'; fitText(c, '← DRUMS   RULER →', w / 2, h / 2 + 4, w - 30, 120); }, { px: 26 }), on(spec.gap0 - u(34), 0, 13));
-  k.at(on(spec.gap0 - u(34)), () => [-14.4, 14.4].forEach((x) => k.cyl(0.7, 0.7, 19, 0xe8312f, mat(x, -2, 0))));
+  add(board(26, 9, (c, w, h) => { c.fillStyle = '#ffc91f'; c.fillRect(0, 0, w, h); c.fillStyle = '#15151c'; fitText(c, '← DRUMS   RULER →', w / 2, h / 2 + 4, w - 30, 120); }, { px: 26 }), on(spec.gap0 - u(110), 0, 13));
+  k.at(on(spec.gap0 - u(110)), () => [-14.4, 14.4].forEach((x) => k.cyl(0.7, 0.7, 19, 0xe8312f, mat(x, -2, 0))));
 
   // Train set: level crossing and two present-box tunnels
   k.at(on(spec.cross), () => {

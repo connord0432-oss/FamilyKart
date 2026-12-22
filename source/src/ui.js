@@ -1566,6 +1566,7 @@ export function createUIManager(rootEl, handlers) {
       pauseMusicBtn: rootEl.querySelector('#btn-pause-music'),
       pauseMuteBtn: rootEl.querySelector('#btn-pause-mute'),
       pauseTurnBtn: rootEl.querySelector('#btn-pause-turn'),
+      layer: rootEl.querySelector('.hud-layer'),
       touch: rootEl.querySelector('#touch-controls'),
       touchItemBtn: rootEl.querySelector('#touch-item'),
       touchItemIcon: rootEl.querySelector('#touch-item-icon'),
@@ -1849,7 +1850,7 @@ export function createUIManager(rootEl, handlers) {
     }
 
     // Something is coming up behind: red glow along the bottom edge, and what it is
-    const threat = player.incomingWarning || '';
+    const threat = player.finished ? '' : player.incomingWarning || '';
     if (hudEls.warning && threat !== lastThreat) {
       lastThreat = threat;
       if (threat) hudEls.warning.innerHTML = `${renderItemSvg(threat, 'wrn')}<b>${threat === 'blueshell' ? 'LAST ORDERS BELL!' : 'SNOWBALL BEHIND!'}</b>`;
@@ -1924,7 +1925,7 @@ export function createUIManager(rootEl, handlers) {
       flip(hudEls.pauseTurnBtn, !viewport.prefersUpright());
     }
     if (hudEls.touchGasBtn) hudEls.touchGasBtn.classList.toggle('hidden', Boolean(state.autoAccel));
-    hudEls.touch?.classList.toggle('done', Boolean(player.finished));
+    hudEls.layer?.classList.toggle('done', Boolean(player.finished));
     if (hudEls.touchDriftBtn) {
       setData(hudEls.touchDriftBtn, 'tier', player.drifting ? String(player.driftTier || 0) : '');
     }
@@ -2505,7 +2506,7 @@ export function createUIManager(rootEl, handlers) {
     el.classList.toggle('big', big);
   }
 
-  function renderPodium(topStandings, localId, netRole = 'offline') {
+  function renderPodium(topStandings, localId, netRole = 'offline', hostName = '') {
     currentScreen = 'podium';
     const champion = topStandings[0];
     const awards = topStandings.map((r, i) => ({ r, i })).filter(({ r }) => r.award);

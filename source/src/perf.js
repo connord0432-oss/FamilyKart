@@ -35,7 +35,7 @@ export function keepShaders(renderer) {
     if (programs.length === count) return;
     count = programs.length;
     for (const program of programs) {
-      if (held.has(program)) continue;
+      if (held.has(program) || /^\d/.test(program.cacheKey)) continue; // numbered ones belong to one race only
       held.add(program);
       program.usedTimes++;
     }

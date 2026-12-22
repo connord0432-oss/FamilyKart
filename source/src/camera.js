@@ -390,6 +390,7 @@ export function createChaseCamera(camera) {
   }
 
   function updateRaceFollow(racer, track, dt, time, lookBack = false) {
+    swing = null;
     const safeDt = Math.min(0.1, Math.max(0.001, dt || 0.016));
     sampleTrack(track, racer.t, _sample);
     sampleTrack(track, racer.t + 0.025, _aheadSample);
@@ -547,44 +548,44 @@ export function createChaseCamera(camera) {
     }
   }
 
+  /**
+   * Over the line: swing round from behind to look the winner (or not) in the face. Everything is
+   * measured from the kart, which is still going flat out, so it never leaves the picture.
+   */
+  let swing = null;
   function updateFinishOrbit(racer, track, dt, time) {
     const safeDt = Math.min(0.1, Math.max(0.001, dt || 0.016));
     sampleTrack(track, racer.t, _sample);
     const heading = racer.heading || 0;
-    const cosH = Math.cos(heading);
-    const sinH = Math.sin(heading);
     _forward
       .copy(_sample.tangent)
-      .multiplyScalar(cosH)
-      .addScaledVector(_sample.right, sinH)
+      .multiplyScalar(Math.cos(heading))
+      .addScaledVector(_sample.right, Math.sin(heading))
       .normalize();
 
-    const orbitAngle = 0.52 + Math.sin(time * 0.9) * 0.35;
-    const dist = 6.8;
-    const height = 2.55;
-    const sinA = Math.sin(orbitAngle);
-    const cosA = Math.cos(orbitAngle);
-
-    _desiredPos
-      .copy(racer.worldPos)
-      .addScaledVector(_forward, dist * cosA)
-      .addScaledVector(_sample.right, dist * sinA)
-      .addScaledVector(_sample.up, height);
-
-    _desiredLook
-      .copy(racer.worldPos)
-      .addScaledVector(_sample.up, 1.15);
-
-    const posSpring = 1 - Math.exp(-3.8 * safeDt);
-    const lookSpring = 1 - Math.exp(-5.0 * safeDt);
-    if (!initialized) {
-      _camPos.copy(_desiredPos);
-      _camLook.copy(_desiredLook);
-      initialized = true;
-    } else {
-      _camPos.lerp(_desiredPos, posSpring);
-      _camLook.lerp(_desiredLook, lookSpring);
+    if (!swing) {
+      _ease.subVectors(_camPos, racer.worldPos);
+      const back = -_ease.dot(_forward);
+      const height = _ease.dot(_sample.up);
+      swing = { t: 0, dist: THREE.MathUtils.clamp(back, 4, 14), height: THREE.MathUtils.clamp(height, 1.5, 8), at: time };
+      _easeLook.subVectors(_camLook, racer.worldPos);
+      if (!initialized || _easeLook.length() > 30) _easeLook.set(0, 1.15, 0);
     }
+    swing.t = Math.min(1, swing.t + safeDt / 1.5);
+    const k = swing.t * swing.t * (3 - 2 * swing.t);
+    const angle = THREE.MathUtils.lerp(Math.PI, 0.52, k) + Math.sin((time - swing.at) * 0.9) * 0.3 * k;
+    const dist = THREE.MathUtils.lerp(swing.dist, 6.8, k);
+    const height = THREE.MathUtils.lerp(swing.height, 2.55, k) + Math.sin(k * Math.PI) * 1.2;
+
+    _camPos
+      .copy(racer.worldPos)
+      .addScaledVector(_forward, dist * Math.cos(angle))
+      .addScaledVector(_sample.right, dist * Math.sin(angle))
+      .addScaledVector(_sample.up, height);
+    _easeLook.multiplyScalar(Math.exp(-5 * safeDt));
+    // Aim a little over the driver, which leaves the kart clear of the words across the middle
+    _camLook.copy(racer.worldPos).addScaledVector(_sample.up, 1.15 + 1.1 * k).add(_easeLook);
+    initialized = true;
 
     camera.position.copy(_camPos);
     leanTo(_sample.up, 1 - Math.exp(-6 * safeDt));

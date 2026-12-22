@@ -58,6 +58,12 @@ function holdBack(racer, lat, side) {
   return true;
 }
 
+/** Once the drums are chosen, both sides close in like a funnel, so a held thumb can't miss them. */
+function holdDrums(racer, middle, dist) {
+  const room = 2.6 + Math.max(0, dist - 5) * 0.25;
+  return holdBack(racer, middle - room, 1) || holdBack(racer, middle + room, -1);
+}
+
 function crossGaps(racer, track, steer, dt) {
   const gaps = track.roadGaps || [];
   for (let i = 0; i < gaps.length; i++) {
@@ -70,16 +76,17 @@ function crossGaps(racer, track, steer, dt) {
     const drums = bounceLine(track, g);
     // Go by where the player is pointing on the way in. Undecided means the bridge.
     if (dist > 50) racer.gapRoute = null;
-    else if (!racer.gapRoute) {
+    else if (!racer.gapRoute || (dist > 24 && Math.abs(steer) > 0.35)) {
       const aim = racer.lat + Math.sin(racer.heading) * 25 + steer * 4;
       racer.gapRoute = drums !== null && Math.abs(aim - drums) + 2 < Math.abs(aim - bridge) ? 'drums' : 'bridge';
     }
     const onDrums = racer.gapRoute === 'drums';
     // Too late to change sides now
     if (dist < 40) racer.heading = clamp(racer.heading, -0.4, 0.4);
-    if (inside && holdBack(racer, g.sideSafeMin + 0.7, 1)) return 1;
+    if (onDrums) holdDrums(racer, drums, dist);
+    if (inside && !onDrums && holdBack(racer, g.sideSafeMin + 0.7, 1)) return 1;
     // Last chance: slide off the spot between the two ways over
-    if (dist < 16 && racer.lat > drums + 4.6 && racer.lat < g.sideSafeMin + 0.7) racer.lat += (onDrums ? -24 : 24) * dt;
+    if (!onDrums && dist < 16 && racer.lat > drums + 4.6 && racer.lat < g.sideSafeMin + 0.7) racer.lat += 24 * dt;
     const lat = onDrums ? clamp(racer.lat, drums - 2, drums + 2) : clamp(racer.lat, g.sideSafeMin + 1.7, g.sideSafeMax - 1.7);
     return headFor(racer, lat, dist - 10, dt) || 0.01;
   }
@@ -136,7 +143,10 @@ export function steerHelp(racer, track, here, steer, dt) {
     const gaps = track.roadGaps || [];
     for (let i = 0; i < gaps.length; i++) {
       const g = gaps[i];
-      if (g && g.sideSafeMin != null && isInTRange(racer.t, g.tStart, g.tEnd) && bounceLine(track, g) !== null && racer.lat < g.sideSafeMin) {
+      if (!g || g.sideSafeMin == null || bounceLine(track, g) === null) continue;
+      const dist = isInTRange(racer.t, g.tStart, g.tEnd) ? 0 : unitsAhead(track, g.tStart, racer.t);
+      if (dist >= 0 && dist < 20 && racer.lat < g.sideSafeMin && racer.gapRoute !== 'bridge') {
+        holdDrums(racer, g.bounceLat, dist);
         headFor(racer, clamp(racer.lat, g.bounceLat - 3, g.bounceLat + 3), 20, dt);
       }
     }

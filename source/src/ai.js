@@ -785,6 +785,8 @@ export function computeAIInput(
       if ((rivalBehind && ai.itemHoldTimer > 0.45 && !racer.incomingWarning) || (ai.itemHoldTimer > 2.4 && !racer.incomingWarning && Math.abs(racer.lat) < roadHW - 1.9)) {
         itemJustPressed = true;
       }
+    } else if (track.simTime < 14 && (item === 'snowball' || isSleighBell || item === 'blizzard')) {
+      // Let everyone find their feet before the snow starts flying
     } else if (item === 'snowball') {
       // Fire at rivals ahead within homing corridor; keep trailing as shield when snowball incoming!
       const targetAhead = allRacers.some((other) => {

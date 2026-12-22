@@ -684,7 +684,7 @@ body {
 .drift-meter.tier-up { animation: tierUp 0.3s cubic-bezier(0.2, 1.6, 0.4, 1); }
 @keyframes tierUp { 40% { transform: scale(1.32); } }
 .rank-pop, .item-pop { position: absolute; white-space: nowrap; font-weight: 900; opacity: 0; text-shadow: 2px 0 0 #1b1440, -2px 0 0 #1b1440, 0 2px 0 #1b1440, 0 -2px 0 #1b1440, 0 5px 0 #1b1440; }
-.rank-pop { right: 54px; top: -46px; font-size: 34px; }
+.rank-pop { right: 4px; top: -104px; font-size: 34px; }
 .rank-pop.go-up { color: #7ff06f; animation: popUp 1.25s ease-out both; }
 .rank-pop.go-down { color: #ff7a6b; animation: popDown 1.25s ease-out both; }
 @keyframes popUp { 0% { opacity: 0; transform: translateY(26px) scale(0.5); } 16% { opacity: 1; transform: translateY(-4px) scale(1.18); } 26%, 74% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-26px); } }
@@ -1099,7 +1099,10 @@ body {
 }
 .light .hud-layer * { filter: none !important; }
 .light .touch-controls * { transition: none; }
-.touch-controls.done { visibility: hidden; }
+/* Over the line: just you, your kart and how you did */
+.hud-layer.done .touch-controls, .hud-layer.done .hud-around, .hud-layer.done .hud-status-card, .hud-layer.done .minimap-card, .hud-layer.done .hud-low { visibility: hidden; }
+.hud-layer.done .hud-say { position: absolute; left: 12px; bottom: 12px; }
+.hud-layer.done .center-banner { top: 15%; }
 /* The big item button shows the same thing, right under the thumb */
 .light .item-box-frame { display: none; }
 .light .item-name-tag, .light .speed-cluster { display: none; }
@@ -1157,7 +1160,7 @@ body {
 /* The show before the race */
 .in-show .hud-layer, .in-show .touch-controls { visibility: hidden; }
 .in-show .hud-say { visibility: visible; }
-.show-card { position: absolute; inset: 0; z-index: 60; pointer-events: auto; touch-action: none; }
+.show-card { position: absolute; inset: 0; z-index: 35; pointer-events: auto; touch-action: none; }
 .show-card::before, .show-card::after { content: ''; position: absolute; left: 0; right: 0; height: calc(9 * var(--vh)); background: #050816; animation: show-bar 0.4s ease-out both; }
 .show-card::before { top: 0; transform-origin: top; }
 .show-card::after { bottom: 0; transform-origin: bottom; }

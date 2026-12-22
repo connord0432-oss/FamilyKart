@@ -1811,14 +1811,14 @@ export function createItemManager(track, scene, vfx) {
         if (racer.finished) continue;
         let dT = Math.abs(racer.t - box.t);
         if (dT > 0.5) dT = 1 - dT;
-        if (dT < pickupLenT && Math.abs(racer.lat - box.lat) < 2.05) {
+        if (dT < pickupLenT && Math.abs(racer.lat - box.lat) < 2.7) {
           const hasHeldOrSpin = Boolean(racer.item) || (racer.rouletteTimer || 0) > 0;
           // Section 11: A full slot passes through ordinary gift boxes WITHOUT removing them!
           if (hasHeldOrSpin && !box.isDouble) continue;
 
           const boxPos = box.mesh.position.clone();
           box.active = false;
-          box.respawnTimer = 3.5;
+          box.respawnTimer = 2;
           box.respawnAnim = 0;
           box.mesh.visible = false;
           box.decal.visible = false;
@@ -2471,7 +2471,7 @@ export function createItemManager(track, scene, vfx) {
           box.decal.scale.setScalar(0.05);
         }
         // Off until the host says so, not until our own timer runs out
-        if (!nextActive) box.respawnTimer = Math.max(box.active ? 3.5 : 1, box.respawnTimer);
+        if (!nextActive) box.respawnTimer = Math.max(box.active ? 2 : 1, box.respawnTimer);
         box.active = nextActive;
         box.mesh.visible = nextActive;
         box.decal.visible = nextActive;
